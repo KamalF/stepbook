@@ -630,6 +630,10 @@ The log of the loop is `~/.cache/stepbook-review/touch-review-loop-log.md`.
 
 `cargo mutants` after the loop, on the diff of the branch: 281 mutants, 239 caught, 33 unviable, 9 missed. The misses were bounds and directions that no test checked, and each got a test. A second run on the functions of the misses: 90 mutants, 84 caught, 6 unviable, 0 missed.
 
+### The keyboard of the phone
+
+Kamal ran the first checks on 2026-11-30, from `~/dev/claude/runbooks/2026-11-30-stepbook-touch-check.md`: the double tap ran `hello`, `password` sent 15 characters under the mask, and `name` sent its line. Check 3 failed: Termux opened no keyboard on a tap while stepbook took the mouse. Kamal chose that a tap on `Input`, `Type`, or `Output` on a running block gives the mouse to the terminal until the keyboard shows (branch `touch-keyboard`). In tmux, the mouse reports went off after `Input`, and came back with the first key.
+
 ### Kamal's manual checklist of touch mode
 
 On the phone, in Termux, over SSH, with `stepbook --touch <runbook>`:

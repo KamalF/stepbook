@@ -9,6 +9,7 @@
 - Touch mode, for a phone, with `--touch`: a tap selects a block, a double tap runs it, and a swipe scrolls. stepbook then takes the mouse.
 - In touch mode, a bar of buttons under the footer: Run, Input, Output and Quit in the document view, Back and Type in input mode, Yes and No under a question.
 - In touch mode, a line editor in the footer, which sends a whole line to the program at once. While the echo is off, the line shows as `*`.
+- In touch mode, a tap on Input or Type gives the mouse to the terminal, so that the next tap opens the keyboard of the phone. stepbook takes it back as the keyboard shows.
 
 ### Fixed
 
