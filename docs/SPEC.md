@@ -271,12 +271,22 @@ Under the footer, a bar of boxed buttons, 3 rows tall, takes the width of the sc
 | Mode | Buttons |
 |---|---|
 | Document view | `Run` (`Enter`), `Input` (`i`), `Output` (`o`), `Quit` |
-| Input mode, full-screen view | `Back` (`ctrl-o`) |
+| Input mode, full-screen view of a running block | `Back` (`ctrl-o`), `Type` |
+| Full-screen view after the run | `Back` (`ctrl-o`) |
+| Line editor | `Send` (`Enter`), `Cancel` (`Esc`) |
 | Question (7.4) | `Yes` (`y`), `No` (`n`) |
 
 - `Quit` always asks, with `Quit?` if no block runs: a stray tap must not end the session.
 - In the document view, the footer shows the label of the selected block in place of the keys: the buttons act on that block.
 - No button reloads the file: the watcher does it (10), and `ctrl-r` stays.
+
+`Type` opens the line editor in the footer, with the mode `TYPE`. The keys then edit a line, which stepbook keeps until `Enter`: no key reaches the program before. The keyboard of a phone can send a word in parts, with its predictive text, and the user can fix the line before it goes.
+
+- A printable key adds its character, `Backspace` deletes the last character, and `ctrl-u` deletes the line. A paste adds its text without its control characters. Other keys do nothing. The line holds at most 4,095 bytes: the line mode of the kernel keeps no more.
+- `Enter` sends the line and a carriage return to the program in one write, and closes the editor. `Esc` closes it and drops the line. `ctrl-o` also leaves input mode, and a key or a paste on a screen too small for the view leaves it too (7.2).
+- While the terminal of the run hides input (6.2), each character of the line shows as `*`, so that a password does not show. stepbook checks the terminal when the editor opens, at each key, and at each tick.
+- If the line is too long for the footer, the footer shows its end, after a `…`. The footer escapes the line as other text (6.5). The cursor shows at the end of the line.
+- The editor closes when the keys no longer go to the program, as at the end of the run.
 
 ## 8. Running blocks
 
@@ -707,3 +717,4 @@ This spec is the source of truth. A change of decision updates it in the same co
 | `--touch` turns on touch mode (7.5), at Kamal's choice: on a phone, the keys of stepbook are slow to type. A tap selects a block, and a double tap runs it, with the rule of `Enter`. stepbook takes the mouse only in this mode: in the default mode, the terminal keeps its own selection (6.4) | 2026-11-30 |
 | In touch mode, the first tap does not scroll, and a turn of the wheel scrolls by one row; the selection follows only when its block leaves the view (7.5): the second tap of a double tap must land on the same block, and a selection that moved at each row would be hard to follow | 2026-11-30 |
 | In touch mode, a bar of boxed buttons, 3 rows tall, comes under the footer, at Kamal's choice: a row of the terminal is about 3 mm tall on a phone. A button keeps its place within a mode, and shows dim when it does not apply: a bar that changed its buttons with the state of the block would move them under the finger. The `Quit` button always asks (7.5) | 2026-11-30 |
+| In touch mode, a line editor in the footer sends a whole line to the program at once (7.5), at Kamal's choice: the keyboard of a phone can send a word in parts, and the user can fix the line before it goes. The line shows as `*` while the run hides input | 2026-11-30 |

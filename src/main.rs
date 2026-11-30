@@ -651,6 +651,11 @@ enum Incoming {
     Run(usize, run::Event),
 }
 
+/// The most bytes of the line editor (spec 7.5): the line mode of the
+/// kernel keeps at most 4,095 bytes of a line, and the footer measures the
+/// whole line at each frame.
+const MAX_LINE: usize = 4095;
+
 /// The most time between the two taps of a double tap, which runs a block
 /// in touch mode (spec 7.5).
 const DOUBLE_TAP: Duration = Duration::from_millis(400);
@@ -841,7 +846,9 @@ impl App {
             return None;
         }
         if let Some(i) = self.view.input_block() {
-            if !self.send(i, event, size) {
+            if self.view.line.is_some() {
+                self.edit(i, event, size);
+            } else if !self.send(i, event, size) {
                 self.leave(size);
             }
             return None;
@@ -944,7 +951,23 @@ impl App {
             view::Button::Output => KeyCode::Char('o'),
             view::Button::Yes => KeyCode::Char('y'),
             view::Button::No => KeyCode::Char('n'),
+            view::Button::Send => KeyCode::Enter,
+            view::Button::Cancel => KeyCode::Esc,
             view::Button::Back => return self.handle(&ctrl_o(), size),
+            view::Button::Type => {
+                let run = self
+                    .view
+                    .input_block()
+                    .and_then(|i| self.ran.get(&i)?.run.as_ref());
+                if let Some(run) = run {
+                    let masked = run.hides_input();
+                    self.view.line = Some(view::LineEdit {
+                        text: String::new(),
+                        masked,
+                    });
+                }
+                return None;
+            }
             view::Button::Quit => {
                 self.ask(Question::Quit);
                 return None;
@@ -1004,6 +1027,66 @@ impl App {
                 }
             }
         }
+    }
+
+    /// A key or a paste in the line editor of block `i` (spec 7.5). The line
+    /// reaches the program only on Enter, in one write. As in input mode,
+    /// ctrl-o leaves, and so does a key or a paste on a screen too small
+    /// for the view.
+    fn edit(&mut self, i: usize, event: &Event, size: Size) {
+        let Some(run) = self.ran.get(&i).and_then(|ran| ran.run.as_ref()) else {
+            return;
+        };
+        let Some(line) = &mut self.view.line else {
+            return;
+        };
+        let typed = matches!(event, Event::Key(key) if key.kind != KeyEventKind::Release)
+            || matches!(event, Event::Paste(_));
+        let leave = matches!(event, Event::Key(key) if is_ctrl_o(key)) || view::too_small(size);
+        if typed && leave {
+            self.leave(size);
+            return;
+        }
+        let room = |text: &String, more: usize| text.len() + more <= MAX_LINE;
+        match event {
+            Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
+                KeyCode::Enter => {
+                    let mut bytes = std::mem::take(&mut line.text).into_bytes();
+                    bytes.push(b'\r');
+                    run.write(&bytes);
+                    self.view.line = None;
+                    return;
+                }
+                KeyCode::Esc => {
+                    self.view.line = None;
+                    return;
+                }
+                KeyCode::Backspace => {
+                    line.text.pop();
+                }
+                KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => line.text.clear(),
+                KeyCode::Char(c)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                        && room(&line.text, c.len_utf8()) =>
+                {
+                    line.text.push(c);
+                }
+                _ => {}
+            },
+            // A line holds no control character: a line feed would end it.
+            Event::Paste(text) => {
+                for c in text.chars().filter(|c| !c.is_control()) {
+                    if !room(&line.text, c.len_utf8()) {
+                        break;
+                    }
+                    line.text.push(c);
+                }
+            }
+            _ => {}
+        }
+        line.masked = run.hides_input();
     }
 
     /// Sends a key or a paste to the run of block `i`, in input mode or in
@@ -1108,6 +1191,7 @@ impl App {
     }
 
     fn leave(&mut self, size: Size) {
+        self.view.line = None;
         let mode = std::mem::replace(&mut self.view.mode, view::Mode::Normal);
         if let view::Mode::Full(full) = mode {
             self.resize_pty(full.block, size);
@@ -1313,6 +1397,7 @@ impl App {
                 // The keys no longer go to the program. In the full-screen
                 // view, they now scroll the output.
                 if input {
+                    self.view.line = None;
                     if self.view.mode == view::Mode::Input(i) {
                         self.view.mode = view::Mode::Normal;
                     }
@@ -1554,6 +1639,12 @@ impl App {
                 let hides = run.hides_input();
                 let waiting = hides && ran.hid;
                 ran.hid = hides;
+                // The program can turn the echo off while the user types.
+                if self.view.input_block() == Some(i)
+                    && let Some(line) = &mut self.view.line
+                {
+                    line.masked = hides;
+                }
                 // Output that leaves the alternate screen starts no wait.
                 if self.view.set_waiting(i, waiting) && waiting && !ran.screen.alternate() {
                     self.bell = true;
@@ -3705,13 +3796,13 @@ read
         assert!(running(&app));
         tap_at(&mut app, 25, 22);
         assert_eq!(app.view.mode, view::Mode::Input(0));
-        // Back.
-        tap_at(&mut app, 40, 22);
+        // Back, on the left half of the bar.
+        tap_at(&mut app, 0, 22);
         assert_eq!(app.view.mode, view::Mode::Normal);
         // Output, then Back.
         tap_at(&mut app, 45, 22);
         assert!(matches!(app.view.mode, view::Mode::Full(_)));
-        tap_at(&mut app, 40, 22);
+        tap_at(&mut app, 0, 22);
         assert_eq!(app.view.mode, view::Mode::Normal);
         // Quit asks, and No ends the question.
         tap_at(&mut app, 79, 22);
@@ -3745,5 +3836,119 @@ read
         tap_at(&mut app, 0, 22);
         assert!(app.question.is_none() && running(&app));
         read_until(&mut app, SIZE, |app| !running(app));
+    }
+
+    /// Taps Run, Input and Type: the line editor of block 0 opens.
+    fn open_line_editor(app: &mut App) {
+        tap_at(app, 0, 22);
+        tap_at(app, 25, 22);
+        tap_at(app, 79, 22);
+        assert!(app.view.editing().is_some());
+    }
+
+    fn type_text(app: &mut App, text: &str) {
+        for c in text.chars() {
+            key(app, KeyCode::Char(c));
+        }
+    }
+
+    #[test]
+    fn the_line_editor_sends_its_line_on_enter_and_drops_it_on_esc() {
+        let tmp = tempfile::tempdir().unwrap();
+        let block = "```bash\nIFS= read -r line\necho \"got $line\"\n```\n";
+        let mut app = touch_app(block, tmp.path());
+        open_line_editor(&mut app);
+        type_text(&mut app, "dropped");
+        key(&mut app, KeyCode::Esc);
+        assert!(app.view.editing().is_none() && app.view.mode == view::Mode::Input(0));
+        tap_at(&mut app, 79, 22);
+        type_text(&mut app, "ab");
+        key(&mut app, KeyCode::Backspace);
+        type_text(&mut app, "c d");
+        app.handle(&ctrl('u'), SIZE);
+        type_text(&mut app, "é");
+        // A paste loses its control characters, and a key with ctrl or
+        // alt adds nothing.
+        app.handle(&Event::Paste("x\ny\x1b".into()), SIZE);
+        app.handle(&ctrl('x'), SIZE);
+        let alt = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT);
+        app.handle(&Event::Key(alt), SIZE);
+        assert_eq!(app.view.line.as_ref().unwrap().text, "éxy");
+        // Send.
+        tap_at(&mut app, 0, 22);
+        assert!(app.view.line.is_none());
+        read_until(&mut app, SIZE, |app| !running(app));
+        // The echo of the terminal, then the line that the program read.
+        assert_eq!(output(&app, 0), "éxy\ngot éxy");
+    }
+
+    #[test]
+    fn the_line_editor_hides_the_line_while_the_program_hides_input() {
+        let tmp = tempfile::tempdir().unwrap();
+        let block = "```bash\nIFS= read -rs pw\necho \"got $pw\"\n```\n";
+        let mut app = touch_app(block, tmp.path());
+        tap_at(&mut app, 0, 22);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !app.ran[&0].run.as_ref().unwrap().hides_input() {
+            assert!(Instant::now() < deadline, "no prompt");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        tap_at(&mut app, 25, 22);
+        tap_at(&mut app, 79, 22);
+        type_text(&mut app, "s3");
+        assert_eq!(
+            app.view.line,
+            Some(view::LineEdit {
+                text: "s3".into(),
+                masked: true
+            })
+        );
+        key(&mut app, KeyCode::Enter);
+        read_until(&mut app, SIZE, |app| !running(app));
+        assert_eq!(output(&app, 0), "got s3");
+    }
+
+    #[test]
+    fn the_line_editor_holds_at_most_the_bytes_of_a_line_of_the_kernel() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = touch_app("```bash\nread\n```\n", tmp.path());
+        open_line_editor(&mut app);
+        app.handle(&Event::Paste("a".repeat(MAX_LINE - 1)), SIZE);
+        // A character of 2 bytes no longer fits, one of 1 byte does.
+        type_text(&mut app, "éb");
+        app.handle(&Event::Paste("cd".into()), SIZE);
+        let text = &app.view.line.as_ref().unwrap().text;
+        assert_eq!((text.len(), text.ends_with("ab")), (MAX_LINE, true));
+        key(&mut app, KeyCode::Esc);
+        app.ran[&0].run.as_ref().unwrap().write(b"\n");
+        read_until(&mut app, SIZE, |app| !running(app));
+    }
+
+    #[test]
+    fn the_line_editor_closes_when_the_keys_no_longer_go_to_the_program() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = touch_app("```bash\nread\nread\n```\n", tmp.path());
+        // ctrl-o leaves input mode.
+        open_line_editor(&mut app);
+        app.handle(&ctrl('o'), SIZE);
+        assert_eq!(
+            (&app.view.mode, &app.view.line),
+            (&view::Mode::Normal, &None)
+        );
+        // A key on a screen too small for the view leaves it too.
+        tap_at(&mut app, 25, 22);
+        tap_at(&mut app, 79, 22);
+        let x = Event::Key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+        app.handle(&x, Size::new(30, 6));
+        assert_eq!(
+            (&app.view.mode, &app.view.line),
+            (&view::Mode::Normal, &None)
+        );
+        // The end of the run closes it.
+        tap_at(&mut app, 25, 22);
+        tap_at(&mut app, 79, 22);
+        app.ran[&0].run.as_ref().unwrap().write(b"\n\n");
+        read_until(&mut app, SIZE, |app| !running(app));
+        assert_eq!(app.view.line, None);
     }
 }

@@ -112,6 +112,16 @@ pub enum Hit {
     Nothing,
 }
 
+/// A line of text for the program of a block, which stepbook keeps until
+/// Enter (spec 7.5).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LineEdit {
+    pub text: String,
+    /// Whether the terminal of the run hides input: the text then shows as
+    /// `*`.
+    pub masked: bool,
+}
+
 /// A button of the bar of touch mode (spec 7.5).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Button {
@@ -120,6 +130,9 @@ pub enum Button {
     Output,
     Quit,
     Back,
+    Type,
+    Send,
+    Cancel,
     Yes,
     No,
 }
@@ -132,6 +145,9 @@ impl Button {
             Button::Output => "Output",
             Button::Quit => "Quit",
             Button::Back => "Back",
+            Button::Type => "Type",
+            Button::Send => "Send",
+            Button::Cancel => "Cancel",
             Button::Yes => "Yes",
             Button::No => "No",
         }
@@ -165,6 +181,9 @@ pub struct View {
     pub background: Option<(u8, u8, u8)>,
     /// Touch mode (spec 7.5).
     pub touch: bool,
+    /// The line editor of touch mode, open while the keys go to a program
+    /// (spec 7.5).
+    pub line: Option<LineEdit>,
     statuses: Vec<Option<Status>>,
     /// Whether the program of each block is on the alternate screen.
     alternates: Vec<bool>,
@@ -201,6 +220,7 @@ impl View {
             notice: None,
             background: None,
             touch: false,
+            line: None,
             statuses: vec![None; blocks],
             alternates: vec![false; blocks],
             waiting: vec![false; blocks],
@@ -255,6 +275,7 @@ impl View {
             frame.buffer_mut().set_line(text.x, y, &line, text.width);
         }
         if let Mode::Input(i) = self.mode
+            && self.editing().is_none()
             && let Some((line, column)) = self.outputs[i].cursor
         {
             let row = shown.block(i).end + line;
@@ -266,8 +287,18 @@ impl View {
                 frame.set_cursor_position((text.x + x as u16, y));
             }
         }
-        frame.render_widget(self.footer(footer.width), footer);
+        self.draw_footer(frame, footer);
         self.draw_bar(frame, bar);
+    }
+
+    /// The footer, with the cursor at the end of the line editor.
+    fn draw_footer(&self, frame: &mut Frame, footer: Rect) {
+        let line = self.footer(footer.width);
+        if self.question.is_none() && self.editing().is_some() {
+            let x = (line.width() as u16).min(footer.width.saturating_sub(1));
+            frame.set_cursor_position((footer.x + x, footer.y));
+        }
+        frame.render_widget(line, footer);
     }
 
     /// The full-screen view: only the terminal of the block, so that a
@@ -285,17 +316,23 @@ impl View {
             frame.buffer_mut().set_line(area.x, y, line, area.width);
         }
         if let Some((row, column)) = full.rows.cursor
+            && self.editing().is_none()
             && row < height
             && column < area.width
         {
             frame.set_cursor_position((area.x + column, area.y + row as u16));
         }
-        frame.render_widget(self.footer(footer.width), footer);
+        self.draw_footer(frame, footer);
         self.draw_bar(frame, bar);
     }
 
     pub fn running(&self, i: usize) -> bool {
         matches!(self.statuses[i], Some(Status::Running(_)))
+    }
+
+    /// The line editor, while the keys go to a program.
+    pub fn editing(&self) -> Option<&LineEdit> {
+        self.line.as_ref().filter(|_| self.input_block().is_some())
     }
 
     /// The block whose program the keys go to: in input mode, or in the
@@ -324,6 +361,9 @@ impl View {
     /// name (spec 6.5).
     fn footer(&self, width: u16) -> Line<'static> {
         let reversed = Style::new().add_modifier(Modifier::REVERSED);
+        if let (None, Some(line)) = (&self.question, self.editing()) {
+            return line_footer(line, width);
+        }
         let state = (&self.question, self.input_block(), &self.mode, &self.notice);
         let label = match (self.input_block(), &self.mode) {
             (Some(_), _) => " INPUT ",
@@ -702,7 +742,13 @@ impl View {
         if self.question.is_some() {
             return vec![(Button::Yes, true), (Button::No, true)];
         }
-        if self.input_block().is_some() || matches!(self.mode, Mode::Full(_)) {
+        if self.editing().is_some() {
+            return vec![(Button::Send, true), (Button::Cancel, true)];
+        }
+        if self.input_block().is_some() {
+            return vec![(Button::Back, true), (Button::Type, true)];
+        }
+        if let Mode::Full(_) = self.mode {
             return vec![(Button::Back, true)];
         }
         let status = self.selected.and_then(|i| self.statuses[i].as_ref());
@@ -1362,6 +1408,57 @@ fn table(aligns: &[Alignment], rows: &[Vec<Cell>], width: usize) -> Vec<Line<'st
 }
 
 /// Cuts styled text to `width` columns. Cut text ends with `…`.
+/// The footer of the line editor: the mode, then the end of the line that
+/// fits, with a column left for the cursor (spec 7.5).
+fn line_footer(line: &LineEdit, width: u16) -> Line<'static> {
+    let reversed = Style::new().add_modifier(Modifier::REVERSED);
+    let (mode, prompt) = (" TYPE ", "> ");
+    let text = match line.masked {
+        true => vec![Span::raw("*".repeat(line.text.chars().count()))],
+        false => escaped(&line.text, Style::new()),
+    };
+    // The mode and the prompt are ASCII: one column per byte.
+    let room = usize::from(width).saturating_sub(mode.len() + 2 + prompt.len() + 1);
+    let spans = [
+        vec![
+            Span::styled(mode, reversed),
+            Span::raw("  "),
+            Span::raw(prompt),
+        ],
+        tail(&text, room),
+    ];
+    Line::from(spans.concat())
+}
+
+/// The end of styled text that fits in `width` columns, after a "…" if
+/// the start does not fit.
+fn tail(text: &[Span], width: usize) -> Vec<Span<'static>> {
+    let all: Vec<Glyph> = glyphs(text).flatten().collect();
+    if all.iter().map(|g| g.width).sum::<usize>() <= width {
+        return join_styles(&all);
+    }
+    let mut kept = Vec::new();
+    // The ellipsis takes a column.
+    let mut used = 1;
+    for glyph in all.iter().rev() {
+        if used + glyph.width > width {
+            break;
+        }
+        used += glyph.width;
+        kept.push(*glyph);
+    }
+    if width > 0 {
+        kept.push(Glyph {
+            text: "…",
+            style: Style::new(),
+            width: 1,
+            source: usize::MAX,
+        });
+    }
+    kept.reverse();
+    join_styles(&kept)
+}
+
 fn truncate(text: &[Span], width: usize) -> Vec<Span<'static>> {
     let mut kept: Vec<Glyph> = Vec::new();
     let mut used = 0;
@@ -3308,9 +3405,9 @@ ls
         │                                      │
         └──────────────────────────────────────┘
         «r: INPUT »  keys go to check  ^o leave
-        ┌──────────────────────────────────────┐
-        │                 Back                 │
-        └──────────────────────────────────────┘
+        ┌──────────────────┐ ┌─────────────────┐
+        │       Back       │ │      Type       │
+        └──────────────────┘ └─────────────────┘
         ");
         view.mode = Mode::Normal;
         view.question = Some("Re-run check?".into());
@@ -3325,6 +3422,64 @@ ls
         │        Yes       │ │       No        │
         └──────────────────┘ └─────────────────┘
         ");
+    }
+
+    #[test]
+    fn the_line_editor_shows_the_end_of_its_line_in_the_footer() {
+        let mut view = view("```bash [name:check]\nls\n```\n");
+        view.touch = true;
+        view.set_status(0, Status::Running(Duration::from_secs(1)));
+        view.mode = Mode::Input(0);
+        view.line = Some(LineEdit {
+            text: "yes\u{202e}".into(),
+            masked: false,
+        });
+        let screen = screen_with_footer(&view, 40, 9);
+        assert_snapshot!(screen.lines().skip(5).collect::<Vec<_>>().join("\n"), @"
+        «r: TYPE »  > yes«yellow:<202e>»
+        ┌──────────────────┐ ┌─────────────────┐
+        │       Send       │ │     Cancel      │
+        └──────────────────┘ └─────────────────┘
+        ");
+        let footer = |view: &View| markup(&[view.footer(40)]);
+        view.line = Some(LineEdit {
+            text: "0123456789".repeat(4),
+            masked: false,
+        });
+        assert_snapshot!(footer(&view), @"«r: TYPE »  > …2345678901234567890123456789");
+        view.line = Some(LineEdit {
+            text: "pässword".into(),
+            masked: true,
+        });
+        assert_snapshot!(footer(&view), @"«r: TYPE »  > ********");
+        // The editor shows only while the keys go to the program.
+        view.mode = Mode::Normal;
+        assert_snapshot!(footer(&view), @"«r: NORMAL »  check");
+    }
+
+    #[test]
+    fn the_cursor_stays_in_the_footer_while_the_line_editor_is_open() {
+        let mut view = view("```bash [name:check]\nls\n```\n");
+        view.touch = true;
+        view.set_status(0, Status::Running(Duration::from_secs(1)));
+        let rows = Rows {
+            lines: vec![Line::raw("$ ")],
+            cursor: Some((0, 2)),
+            ..Rows::default()
+        };
+        view.set_output(0, rows, Size::new(40, 9));
+        view.mode = Mode::Input(0);
+        let cursor = |view: &View| {
+            let mut terminal = Terminal::new(TestBackend::new(40, 9)).unwrap();
+            terminal.draw(|frame| view.draw(frame)).unwrap();
+            terminal.get_cursor_position().unwrap()
+        };
+        assert_eq!(cursor(&view), Position::new(6, 3));
+        view.line = Some(LineEdit {
+            text: "ab".into(),
+            masked: false,
+        });
+        assert_eq!(cursor(&view), Position::new(12, 5));
     }
 
     #[test]
