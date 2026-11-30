@@ -258,12 +258,12 @@ A question shows in the footer, in place of the keys, so that it hides no part o
 `--touch` is for a terminal on a phone, such as Termux, where the keys of stepbook are slow to type. stepbook then turns on the mouse reports of its terminal: the presses and the releases of the buttons, and the wheel, in the SGR encoding (modes 1000 and 1006). It does not turn on the reports of motion: each move would draw a frame. A terminal on a phone sends a tap as a press of the left button, and a swipe as turns of the wheel. A mouse works the same way, and a press of any button is a tap. A release starts no frame, and the turns of a swipe share frames, as output does (13).
 
 - A tap on a row of a block in the document view, on its info line, its code or its output, selects the block. The view does not scroll: the block must stay under the finger for a second tap.
-- A second tap on the same block, less than 400 ms after the first, acts as `Enter` (7.1, 8.1). If `j` or `k` would scroll to show the block, the double tap only does that scroll.
+- A second tap on the same block, 50 to 400 ms after the first, acts as `Enter` (7.1, 8.1). If `j` or `k` would scroll to show the block, the double tap only does that scroll. Two taps less than 50 ms apart are not a double tap: a finger takes longer to tap again, so the network delivered two separate taps at once, as when a phone wakes its radio.
 - A tap on a row of the sidebar selects its block, and scrolls as `j` and `k` do.
 - A tap acts on the screen as drawn, as `Enter` does (7.1). While the keys do nothing (7.2, 10), taps do nothing either. On a screen too small for the view, a tap does nothing.
 - In input mode, a tap on a block does nothing: the keys go to the program of the selected block.
 - While a question shows, a tap answers no, and the wheel does nothing: `y` shows the selected block before it runs the block of the question (7.4), so the selection must not move.
-- A tap on `Yes` in the first second of a question does nothing: `Yes` takes the place of `Run` (see the buttons below), and the next taps of a double tap on `Run` would run the block again.
+- Under a question, `No` takes the places of `Run` and `Quit`, which ask the questions, and `Yes` comes between them: the next taps of a double tap on `Run` or `Quit` answer no. A tap on `Yes` in the first second of a question does nothing: a tap aimed at another button before the question showed, or delayed by the network, must not answer it.
 - In the document view, a turn of the wheel scrolls by one row. Termux sends a turn for each row that the finger moves. If the view no longer shows the info line or the code of the selected block, the selection moves to the first block whose info line is in view, else to the first block in view. In input mode, the selection stays: it is the block that takes the keys.
 - In the full-screen view after the run, a turn of the wheel scrolls the output by one line. While a running program is on the alternate screen, a turn sends `↑` or `↓` to it, as a terminal does without mouse reporting, so that less and htop scroll. On the main screen, a turn does nothing.
 
@@ -275,7 +275,7 @@ Under the footer, a bar of boxed buttons, 3 rows tall, takes the width of the sc
 | Input mode, full-screen view of a running block | `Back` (`ctrl-o`), `Type` |
 | Full-screen view after the run | `Back` (`ctrl-o`) |
 | Line editor | `Send` (`Enter`), `Cancel` (`Esc`) |
-| Question (7.4) | `Yes` (`y`), `No` (`n`) |
+| Question (7.4) | `No` (`n`), `Yes` (`y`), `No` (`n`) |
 
 - `Quit` always asks, with `Quit?` if no block runs: a stray tap must not end the session.
 - In the document view, the footer shows the label of the selected block in place of the keys: the buttons act on that block.
@@ -283,9 +283,9 @@ Under the footer, a bar of boxed buttons, 3 rows tall, takes the width of the sc
 
 `Type` opens the line editor in the footer, with the mode `TYPE`. The keys then edit a line, which stepbook keeps until `Enter`: no key reaches the program before. The keyboard of a phone can send a word in parts, with its predictive text, and the user can fix the line before it goes.
 
-- A printable key adds its character, `Backspace` deletes the last character, and `ctrl-u` deletes the line. A paste adds its text without its control characters. Other keys do nothing. The line holds at most 4,095 bytes: the line mode of the kernel keeps no more.
+- A printable key adds its character, `Backspace` deletes the last character, and `ctrl-u` deletes the line. A paste adds its text, without the line breaks at its end. A paste with another control character, such as a line break before its end, adds nothing, and the footer says why: lines joined into one would make a command that nobody wrote, and the mask can hide it. Other keys do nothing. The line holds at most 4,095 bytes: the line mode of the kernel keeps no more.
 - `Enter` sends the line and a carriage return to the program in one write, and closes the editor. `Esc` closes it and drops the line. `ctrl-o` also leaves input mode, and a key or a paste on a screen too small for the view leaves it too (7.2).
-- While the terminal of the run has the echo off, each character of the line shows as `*`, so that a password does not show. This includes raw mode, unlike the wait for input (6.2): `ssh -t` keeps the terminal raw in front of a remote password prompt. A line for vim or for a shell behind `ssh -t` then shows as `*` too. stepbook checks the terminal before each frame.
+- While the terminal of the run has the echo off, each character of the line shows as `*`, so that a password does not show. This includes raw mode, unlike the wait for input (6.2): `ssh -t` keeps the terminal raw in front of a remote password prompt. A line for vim or for a shell behind `ssh -t` then shows as `*` too. stepbook checks the terminal before each frame. If the echo comes back on while the line holds text typed under the mask, as when a prompt times out, stepbook drops the line and says so: the next program would get the password, and the footer would show it.
 - While the editor is open, a turn of the wheel sends nothing to the program. A notification takes the footer while it shows, as in every mode (6.1), and the keys still edit the line.
 - If the line is too long for the footer, the footer shows its end, after a `…`. The footer escapes the line as other text (6.5). The cursor shows at the end of the line.
 - The editor closes when the keys no longer go to the program, as at the end of the run. It stays open when a full-screen program leaves the alternate screen back to input mode.
@@ -722,3 +722,4 @@ This spec is the source of truth. A change of decision updates it in the same co
 | In touch mode, a line editor in the footer sends a whole line to the program at once (7.5), at Kamal's choice: the keyboard of a phone can send a word in parts, and the user can fix the line before it goes. The line shows as `*` while the run hides input | 2026-11-30 |
 | In touch mode, the line editor shows its line as `*` whenever the echo of the run is off, raw mode included (7.5), at Kamal's choice: behind `ssh -t`, a remote password showed in clear. A line for vim or for a shell behind `ssh -t` then shows as `*` too. The review loop found it | 2026-11-30 |
 | In touch mode, a tap on `Yes` in the first second of a question does nothing (7.5): `Yes` takes the place of `Run`, and three taps on `Run` ran the block twice. Without `--touch`, stepbook turns the mouse reports off at its start and ignores those that come (6.4): a terminal left with the reports on by an earlier program ran a block on a double click. The review loop found both | 2026-11-30 |
+| In touch mode, `No` takes the places of `Run` and `Quit` under a question; two taps less than 50 ms apart are no double tap; a paste of several lines into the line editor adds nothing; the editor drops a hidden line when the echo comes back on (7.5). The review loop found that a delayed tap could still answer yes, that the network could deliver two taps at once, that a paste joined its lines into one command, and that a password showed after a prompt timed out | 2026-11-30 |

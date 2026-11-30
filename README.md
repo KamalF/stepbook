@@ -162,6 +162,9 @@ In touch mode, stepbook takes the mouse: your terminal sends it the taps. To
 select text, use the way around mouse reporting that your terminal gives,
 such as shift and drag in many desktop terminals.
 
+If the SSH connection drops, stepbook cannot restore your terminal app, which
+then still sends the taps as mouse sequences: run `reset` there.
+
 ## The log
 
 Each run writes one section to the log:

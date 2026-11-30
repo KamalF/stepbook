@@ -739,8 +739,10 @@ impl View {
     /// keeps its place within a mode: one that does not apply shows dim,
     /// and does what its key does (spec 7.5).
     fn buttons(&self) -> Vec<(Button, bool)> {
+        // No takes the places of Run and Quit, which ask the questions: the
+        // next taps of a double tap must not answer yes.
         if self.question.is_some() {
-            return vec![(Button::Yes, true), (Button::No, true)];
+            return vec![(Button::No, true), (Button::Yes, true), (Button::No, true)];
         }
         if self.line.is_some() {
             return vec![(Button::Send, true), (Button::Cancel, true)];
@@ -3420,9 +3422,9 @@ ls
         │                                      │
         └──────────────────────────────────────┘
         «r: CONFIRM »  Re-run check? (y/N)
-        ┌──────────────────┐ ┌─────────────────┐
-        │        Yes       │ │       No        │
-        └──────────────────┘ └─────────────────┘
+        ┌───────────┐ ┌──────────┐ ┌───────────┐
+        │    No     │ │    Yes   │ │    No     │
+        └───────────┘ └──────────┘ └───────────┘
         ");
     }
 
@@ -3512,7 +3514,9 @@ ls
         // The footer is not a button.
         assert_eq!(hit(&view, 0, 5), Hit::Nothing);
         view.question = Some("Quit?".into());
-        assert_eq!(hit(&view, 0, 6), Hit::Button(Button::Yes));
+        // No takes the places of Run and Quit.
+        assert_eq!(hit(&view, 0, 6), Hit::Button(Button::No));
+        assert_eq!(hit(&view, 20, 6), Hit::Button(Button::Yes));
         assert_eq!(hit(&view, 39, 6), Hit::Button(Button::No));
         // The full-screen view has the bar too.
         view.question = None;

@@ -666,6 +666,11 @@ const MAX_LINE: usize = 4095;
 /// in touch mode (spec 7.5).
 const DOUBLE_TAP: Duration = Duration::from_millis(400);
 
+/// The least time between the two taps of a double tap (spec 7.5). A
+/// finger takes longer to tap again: two taps that come closer are two
+/// taps that the network delivered at once.
+const TAP_GAP: Duration = Duration::from_millis(50);
+
 /// The blink of the glyph of a running block, and the update of its time
 /// (spec 6.2).
 const TICK: Duration = Duration::from_millis(500);
@@ -982,14 +987,15 @@ impl App {
     fn tap(&mut self, hit: view::Hit, now: Instant, size: Size) -> Option<Exit> {
         let last = self.last_tap.take();
         match hit {
-            // Yes takes the place of Run: the next taps of a double tap on
-            // Run must not run the block again.
+            // A tap that the user aimed at another button before the
+            // question showed must not answer it.
             view::Hit::Button(view::Button::Yes) if now - self.asked < PAUSE => {}
             view::Hit::Button(button) => return self.button(button, size),
             _ if self.question.is_some() => return self.handle(&press(KeyCode::Char('n')), size),
             _ if self.view.mode != view::Mode::Normal => {}
             view::Hit::Block(i) => {
-                let double = last.is_some_and(|(j, at)| j == i && now - at < DOUBLE_TAP);
+                let gap = |at| (TAP_GAP..DOUBLE_TAP).contains(&(now - at));
+                let double = last.is_some_and(|(j, at)| j == i && gap(at));
                 if double && self.view.selected == Some(i) {
                     return self.handle(&press(KeyCode::Enter), size);
                 }
@@ -1057,8 +1063,15 @@ impl App {
                 _ => {}
             },
             // A line holds no control character: a line feed would end it.
+            // Lines joined into one would make a command that nobody wrote,
+            // and the mask can hide it.
             Event::Paste(text) => {
-                for c in text.chars().filter(|c| !c.is_control()) {
+                let text = text.trim_end_matches(['\r', '\n']);
+                if text.chars().any(char::is_control) {
+                    self.notify("not pasted: the line editor takes one line".into());
+                    return;
+                }
+                for c in text.chars() {
                     if !room(&line.text, c.len_utf8()) {
                         break;
                     }
@@ -1529,7 +1542,17 @@ impl App {
         // terminal raw in front of a remote password prompt (spec 7.5).
         let run = (self.view.input_block()).and_then(|i| self.ran.get(&i)?.run.as_ref());
         if let (Some(run), Some(line)) = (run, &mut self.view.line) {
-            line.masked = run.echo_off();
+            let off = run.echo_off();
+            // The prompt that hid the line ended, as on a timeout: the next
+            // program would get the password, and the footer would show it.
+            let ended = line.masked && !off && !line.text.is_empty();
+            if ended {
+                line.text.clear();
+            }
+            line.masked = off;
+            if ended {
+                self.notify("line dropped: the program shows input again".into());
+            }
         }
         // The blocks whose terminal the reader held: their rows wait for a
         // later frame, as do those that the full-screen view hides.
@@ -3651,6 +3674,8 @@ read
         // Taps on two blocks.
         app.tap(view::Hit::Block(0), t + DOUBLE_TAP + ms(100), SIZE);
         app.tap(view::Hit::Block(1), t + DOUBLE_TAP + ms(200), SIZE);
+        // Two taps that the network delivered at once.
+        app.tap(view::Hit::Block(1), t + DOUBLE_TAP + ms(210), SIZE);
         assert!(!running(&app));
         app.tap(view::Hit::Block(1), t + DOUBLE_TAP + ms(300), SIZE);
         assert!(app.view.running(1) && !app.view.running(0));
@@ -3665,6 +3690,7 @@ read
         // `echo b`.
         assert_eq!(app.handle(&mouse(TAP, 20, 5), SIZE), None);
         assert_eq!(app.view.selected, Some(1));
+        std::thread::sleep(TAP_GAP);
         assert_eq!(app.handle(&mouse(TAP, 20, 5), SIZE), None);
         assert!(app.view.running(1));
         read_until(&mut app, SIZE, |app| !running(app));
@@ -3842,22 +3868,26 @@ seq 100
         assert_eq!(tap_at(&mut app, 79, 22), None);
         assert_eq!(app.view.question.as_deref(), Some("Quit?"));
         app.asked = Instant::now() - PAUSE;
-        assert_eq!(tap_at(&mut app, 0, 22), Some(Exit::Quit));
+        assert_eq!(tap_at(&mut app, 40, 22), Some(Exit::Quit));
     }
 
     #[test]
-    fn a_tap_on_yes_answers_a_question_only_after_its_first_second() {
+    fn under_a_question_no_takes_the_place_of_run_and_yes_waits_a_second() {
         let tmp = tempfile::tempdir().unwrap();
         let mut app = touch_app("```bash\necho ran >> count\n```\n", tmp.path());
-        // Run three times in a row: Yes takes the place of Run, and the
-        // third tap must not run the block again.
+        // Run three times in a row: the third tap answers no.
         tap_at(&mut app, 0, 22);
         read_until(&mut app, SIZE, |app| !running(app));
         tap_at(&mut app, 0, 22);
+        assert_eq!(app.question, Some(Question::Rerun(0)));
         tap_at(&mut app, 0, 22);
+        assert!(app.question.is_none() && !running(&app));
+        // Yes, in the middle, does nothing in the first second.
+        tap_at(&mut app, 0, 22);
+        tap_at(&mut app, 40, 22);
         assert_eq!(app.question, Some(Question::Rerun(0)));
         app.asked = Instant::now() - PAUSE;
-        tap_at(&mut app, 0, 22);
+        tap_at(&mut app, 40, 22);
         assert!(app.question.is_none() && running(&app));
         read_until(&mut app, SIZE, |app| !running(app));
         let count = std::fs::read_to_string(tmp.path().join("count")).unwrap();
@@ -3907,9 +3937,13 @@ seq 100
         assert_eq!(app.view.line.as_ref().unwrap().text, "au d");
         app.handle(&ctrl('u'), SIZE);
         type_text(&mut app, "é");
-        // A paste loses its control characters, and a key with ctrl or
-        // alt adds nothing.
-        app.handle(&Event::Paste("x\ny\x1b".into()), SIZE);
+        // A paste of several lines adds nothing, and says why; a paste
+        // loses its line breaks at its end. A key with ctrl or alt adds
+        // nothing.
+        app.handle(&Event::Paste("x\ny".into()), SIZE);
+        assert!(app.view.notice.is_some());
+        app.handle(&Event::Paste("x\ty".into()), SIZE);
+        app.handle(&Event::Paste("xy\r\n".into()), SIZE);
         app.handle(&ctrl('x'), SIZE);
         let alt = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT);
         app.handle(&Event::Key(alt), SIZE);
@@ -4029,5 +4063,27 @@ seq 100
         key(&mut app, KeyCode::Enter);
         read_until(&mut app, SIZE, |app| !running(app));
         assert!(output(&app, 0).ends_with("got ab"));
+    }
+
+    #[test]
+    fn the_line_editor_drops_a_hidden_line_once_the_echo_is_back_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let block = "```bash\nIFS= read -rs -t 0.5 pw\necho timeout\nIFS= read -r next\necho \"next=$next\"\n```\n";
+        let mut app = touch_app(block, tmp.path());
+        tap_at(&mut app, 0, 22);
+        until_hides_input(&app);
+        tap_at(&mut app, 25, 22);
+        tap_at(&mut app, 79, 22);
+        type_text(&mut app, "secret");
+        app.refresh(SIZE);
+        assert_eq!(app.view.line.as_ref().map(|line| line.masked), Some(true));
+        // The prompt times out: the line was for it.
+        read_until(&mut app, SIZE, |app| output(app, 0).contains("timeout"));
+        assert_eq!(app.view.line, Some(view::LineEdit::default()));
+        assert!(app.view.notice.is_some());
+        type_text(&mut app, "x");
+        key(&mut app, KeyCode::Enter);
+        read_until(&mut app, SIZE, |app| !running(app));
+        assert!(output(&app, 0).ends_with("next=x"), "{}", output(&app, 0));
     }
 }

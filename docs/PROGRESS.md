@@ -619,7 +619,7 @@ On the phone, in Termux, over SSH, with `stepbook --touch <runbook>`:
 3. How does the keyboard show while stepbook takes the mouse? Termux may show it on a tap only without mouse reporting: if so, the drawer of Termux (a swipe from the left edge) has a button for it.
 4. `Input`, `Type`, a line typed with the keyboard of the phone, then `Send`, at a `read -p` prompt and at a password prompt.
 5. Does a long press still select text in Termux while stepbook takes the mouse?
-6. After `Quit` and `Yes`, a tap in the shell no longer sends mouse sequences.
+6. After `Quit` and `Yes`, a tap in the shell no longer sends mouse sequences, and the prompt shows no stray `0;2;7m`: stepbook quits on the press of a tap, and the release could reach the shell.
 
 ## Next
 
