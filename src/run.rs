@@ -594,6 +594,12 @@ impl Run {
         })
     }
 
+    /// Whether the terminal of the run has the echo off, in raw mode too.
+    pub fn echo_off(&self) -> bool {
+        rustix::termios::tcgetattr(&self.master)
+            .is_ok_and(|termios| !termios.local_modes.contains(LocalModes::ECHO))
+    }
+
     /// Sets the size of the PTY. The kernel sends SIGWINCH to the program.
     pub fn resize(&self, columns: u16, rows: u16) -> std::io::Result<()> {
         rustix::termios::tcsetwinsize(&self.master, winsize(columns, rows))?;
@@ -1570,9 +1576,11 @@ mod tests {
             let log = fs::read_to_string(tmp.path().join("log")).unwrap();
             assert_eq!(log.lines().count(), 20001, "{handler}");
             // The tee read the end of its input: the wrapper did not wait
-            // its whole second.
+            // its whole second, which alone would take the run to 1 s. A
+            // debug build takes 0.3 to 0.9 s to read the 20,000 lines when
+            // the suite runs on 16 threads.
             assert!(
-                started.elapsed() < std::time::Duration::from_millis(900),
+                started.elapsed() < std::time::Duration::from_secs(1),
                 "{handler}"
             );
         }

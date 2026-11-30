@@ -591,6 +591,57 @@ Kamal ran the release on 2026-11-19, from `~/dev/claude/runbooks/2026-11-19-step
 - CI passed on `main` (27bff0e), then the tag `v0.2.0` started the release workflow: both musl builds took under 4 minutes. The release is immutable, and its notes come from `CHANGELOG.md`.
 - Both archives pass the attestation check. `mise use -g github:KamalF/stepbook@0.2.0` installed a static, stripped binary that prints `stepbook 0.2.0`, and pins 0.2.0 in Kamal's global mise config. In the block, `command -v stepbook` still named 0.1.1: a block gets the PATH that stepbook had at its start. `mise which stepbook` names 0.2.0.
 
+## Touch mode
+
+On 2026-11-30, Kamal asked for a way to use stepbook on a phone, over SSH from a terminal such as Termux, where the keys of stepbook are slow to type. His choices: an option `--touch`, no app and no change to the extra keys of Termux; a tap selects a block and a double tap runs it; a bar of boxed buttons, 3 rows tall, since a row of the terminal is about 3 mm tall on a phone; and a line editor, which sends a whole line to the program at once (spec 7.5).
+
+The plan, on the branch `touch`:
+
+1. `feat`: `--touch` turns on the mouse reports; a tap selects a block, a double tap runs it, and the wheel scrolls.
+2. `feat`: the button bar.
+3. `feat`: the line editor.
+4. `docs`: the README and the changelog.
+
+Claude's choices, which Kamal can still change: no Reload button, since the watcher reloads the file on its own, and `ctrl-r` stays; the first tap does not scroll, so that the second tap of a double tap lands on the same block; the wheel scrolls by one row, and the selection follows only when its block leaves the view.
+
+The 4 commits are done. Two more choices of Claude came with the code: while a question shows, a tap anywhere but on `Yes` answers no, and the wheel does nothing, since `y` shows the selected block before it runs the block of the question; in the full-screen view of a program on the alternate screen, a turn of the wheel sends `↑` or `↓`, as a terminal does without mouse reporting.
+
+The check in tmux on 2026-11-30, at 50 by 20, with the mouse sequences of the SGR encoding sent as keys: tmux shows the modes 1000 and 1006 on, and no reports of motion. A double tap on a block ran it, and a second tap after 0.6 s did not. A password block showed `waits for input, press i`; `Input`, `Type` and the keys `abc` showed `TYPE  > ***`, and `Send` gave `got 3 chars`. A tap on `Quit` during the pause of the keys after the run did nothing. `Quit` then `Yes` quit, and tmux showed the mouse modes off. 27 turns of the wheel scrolled to the end of a longer runbook, and the selection followed to the last block.
+
+`cargo mutants` on the diff of the branch: 178 mutants, 148 caught, 18 unviable, 12 missed. The misses got tests, or an exclusion with its reason in `.cargo/mutants.toml`: three mutants give the same behavior. A second run on the functions of the misses: 61 mutants, 58 caught, 2 unviable, and 1 more equivalent mutant, now excluded.
+
+### Review loop
+
+`/simplify` ran first, with 4 cleanup agents (977618e). Then 13 rounds, each with a code reviewer and a security reviewer, from 2026-11-30. Accepted blockers and should-fix per round: 5, 3, 3, 3, 3, 3, 2, 1, 1, 3, 1, 1, 0. After round 10, Kamal ruled that an edge case that hardly ever happens is no should-fix: a defect that needs an unlikely coincidence is a nit. Kamal paused the loop during round 13, and it resumed the same day.
+
+What the rounds changed, in short:
+
+- Questions: under a question, `No` takes the places of `Run` and `Quit`, with `Yes` between them, and a tap on `Yes` in the first second does nothing: three taps on `Run` ran a block twice.
+- Taps: a tap waits for its frame and goes by the time that it came from the terminal. Guards drop a tap on the bar in the 400 ms after a tap or a swipe that changed the screen, any tap in the second after the first frame, a resize or a reload, a tap on a row whose block changed in the second before, and the second tap of a burst of taps less than 50 ms apart. A dropped tap that would have selected a block says `screen moved: tap again`. The guards and the pauses start when the frame that shows their cause leaves stepbook: on a slow link, the user acts on the frame before.
+- The default mode: stepbook turns off at its start the mouse reports that an earlier program left on, and ignores the mouse. A pause of the keys covers the keys that came during it, even when a held frame makes stepbook take them later.
+- The line editor, at Kamal's choices: it masks the line whenever the echo is off, raw mode included, for a password behind `ssh -t`; it drops a hidden line when the echo comes back on, on output of its program, or on Enter while output waits, then takes nothing until `Cancel`. A paste of several lines, with a control character, or past 4,095 bytes adds nothing.
+- After the loop converged, one nit of round 13 got its fix: the full-screen view made every row of the document count as moved (2f8e87d).
+
+Rejected: an automated test that the mouse reports go on only with `--touch` (spec 14.2: the check in tmux covers the code that touches the terminal). Follow-ups: Termux may not open its keyboard on a tap while stepbook takes the mouse (check 3 below); a paste from the keyboard of the phone may come as keys with `\r` between the lines; `Send` always adds a carriage return, which stays queued at a one-key prompt. Nits deferred: a double tap on a button by habit puts another button under the second tap, which runs nothing; a scrolled sidebar jumps under the finger; the guard of the bar drops a fast tap on `Run` with no notice; a tap that the row guard drops under another notification leaves no sign; if the run ends while the user writes a line, only the pause of 1 s guards the document from the rest of the line; stepbook quits on the press of a tap, so its release can reach the shell (check 6 below).
+
+The full suite, on 16 threads, made `the_output_of_a_process_substitution_ends_before_the_run` fail in each run once the tests of touch mode came, while `main` passed under the same load: its bound became 1 s, the whole wait of the wrapper (dcb398c). It still fails now and then on a loaded host, and passes alone.
+
+The log of the loop is `~/.cache/stepbook-review/touch-review-loop-log.md`.
+
+`cargo mutants` after the loop, on the diff of the branch: 281 mutants, 239 caught, 33 unviable, 9 missed. The misses were bounds and directions that no test checked, and each got a test. A second run on the functions of the misses: 90 mutants, 84 caught, 6 unviable, 0 missed.
+
+### Kamal's manual checklist of touch mode
+
+On the phone, in Termux, over SSH, with `stepbook --touch <runbook>`:
+
+1. A tap selects a block, a double tap runs it, and a swipe scrolls the view.
+2. The buttons are easy to hit at the font size of Termux.
+3. How does the keyboard show while stepbook takes the mouse? Termux may show it on a tap only without mouse reporting: if so, the drawer of Termux (a swipe from the left edge) has a button for it.
+4. `Input`, `Type`, a line typed with the keyboard of the phone, then `Send`, at a `read -p` prompt and at a password prompt.
+5. Does a long press still select text in Termux while stepbook takes the mouse?
+6. After `Quit` and `Yes`, a tap in the shell no longer sends mouse sequences, and the prompt shows no stray `0;2;7m`: stepbook quits on the press of a tap, and the release could reach the shell.
+7. Show or hide the keyboard, or turn the phone, then tap a block within a second: the footer says `screen moved: tap again`, and the next tap selects the block. The guards of the taps do not get in the way of a normal pace.
+
 ## Next
 
 v1 is done. What comes next is Kamal's choice: the ideas of spec 17, the follow-ups of milestone 5 (two of them are choices for Kamal), and the open points below.
@@ -607,5 +658,5 @@ v1 is done. What comes next is Kamal's choice: the ideas of spec 17, the follow-
 - Follow-ups of the review loop: bash highlighting takes 0.1 to 0.2 s before the first frame on the largest runbook (syntect's onig backend, or highlighting on first view, would be faster: a choice for Kamal). Terminals that apply the bidi algorithm on their own (VTE, Konsole) can still reorder code with right-to-left letters. Ghostty does not.
 - `run::tests::a_program_gets_the_position_of_its_cursor_from_the_terminal` failed under load too, once, during milestone 4, and passed alone.
 - `run::tests::trap_keeps_its_other_forms` fails now and then in the full suite under load: the bare `trap` of the run also lists `trap -- '' SIGTSTP`, `SIGTTIN` and `SIGTTOU`, so the wrapper ran with them ignored. bash lists a signal so when it was ignored at its start. The test process ignores only SIGPIPE (its SigIgn is 0x1000), and stepbook never touches these signals, so the cause is still open. `main` fails the same way (checked on 2026-11-18), and the test passes alone.
-- `the_output_of_a_process_substitution_ends_before_the_run` fails its 900 ms bound under heavy load, such as two test suites at once: the reader of the run parses 20,000 lines of output in a debug build, and tee waits on the PTY. It did so before the last changes of milestone 2 too (checked on c7e5ca9, 2026-11-11). A single suite passes. On 2026-11-19, in Claude's sandbox, it failed in most full runs at a load of 4 to 9, on `main` too (4 of 6 runs), and passed alone; CI passed on `main`.
+- `the_output_of_a_process_substitution_ends_before_the_run` fails its bound under heavy load (900 ms until 2026-11-30, now 1 s, the whole wait of the wrapper), such as two test suites at once: the reader of the run parses 20,000 lines of output in a debug build, and tee waits on the PTY. It did so before the last changes of milestone 2 too (checked on c7e5ca9, 2026-11-11). A single suite passes. On 2026-11-19, in Claude's sandbox, it failed in most full runs at a load of 4 to 9, on `main` too (4 of 6 runs), and passed alone; CI passed on `main`.
 - Claude drives stepbook in tmux from the sandbox with `scripts/tui.sh` and one steps file per check: it starts tmux, sends the keys and captures the pane. The sandbox stops the tmux server when a command ends. Checked on 2026-11-09.
