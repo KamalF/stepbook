@@ -255,7 +255,7 @@ A question shows in the footer, in place of the keys, so that it hides no part o
 
 ### 7.5 Touch mode
 
-`--touch` is for a terminal on a phone, such as Termux, where the keys of stepbook are slow to type. stepbook then turns on the mouse reports of its terminal: the presses and the releases of the buttons, and the wheel, in the SGR encoding (modes 1000 and 1006). It does not turn on the reports of motion: each move would draw a frame. A terminal on a phone sends a tap as a press of the left button, and a swipe as turns of the wheel. A mouse works the same way.
+`--touch` is for a terminal on a phone, such as Termux, where the keys of stepbook are slow to type. stepbook then turns on the mouse reports of its terminal: the presses and the releases of the buttons, and the wheel, in the SGR encoding (modes 1000 and 1006). It does not turn on the reports of motion: each move would draw a frame. A terminal on a phone sends a tap as a press of the left button, and a swipe as turns of the wheel. A mouse works the same way, and a press of any button is a tap. A release starts no frame, and the turns of a swipe share frames, as output does (13).
 
 - A tap on a row of a block in the document view, on its info line, its code or its output, selects the block. The view does not scroll: the block must stay under the finger for a second tap.
 - A second tap on the same block, less than 400 ms after the first, acts as `Enter` (7.1, 8.1). If `j` or `k` would scroll to show the block, the double tap only does that scroll.
@@ -284,7 +284,7 @@ Under the footer, a bar of boxed buttons, 3 rows tall, takes the width of the sc
 
 - A printable key adds its character, `Backspace` deletes the last character, and `ctrl-u` deletes the line. A paste adds its text without its control characters. Other keys do nothing. The line holds at most 4,095 bytes: the line mode of the kernel keeps no more.
 - `Enter` sends the line and a carriage return to the program in one write, and closes the editor. `Esc` closes it and drops the line. `ctrl-o` also leaves input mode, and a key or a paste on a screen too small for the view leaves it too (7.2).
-- While the terminal of the run hides input (6.2), each character of the line shows as `*`, so that a password does not show. stepbook checks the terminal when the editor opens, at each key, and at each tick.
+- While the terminal of the run hides input (6.2), each character of the line shows as `*`, so that a password does not show. stepbook checks the terminal before each frame.
 - If the line is too long for the footer, the footer shows its end, after a `…`. The footer escapes the line as other text (6.5). The cursor shows at the end of the line.
 - The editor closes when the keys no longer go to the program, as at the end of the run.
 
@@ -480,7 +480,7 @@ Old runbooks start each block with the skill's logging header: `exec > >(tee -a 
 - Dependencies: `pulldown-cmark`, `ratatui` with `crossterm`, `rustix` (the PTY, poll, inotify, and the signals to the processes of a run), `vt100` without its `std` feature (with it, vte keeps each byte of an OSC that never ends), `syntect` (bash syntax only), `vte` (the escape sequences in the log, at the version that vt100 uses), `crossbeam-channel`, `anyhow`, `signal-hook` (8.3). For tests only: `insta`, `tempfile`, `proptest`. A new dependency needs Kamal's approval and a line here. At run time, stepbook needs `bash`, and runs `herdr` in a pane of herdr (6.2).
 - The main thread owns all state, except the vt100 screen of each run, which the reader of the run feeds: the main thread only tries its lock. Other threads (terminal input, one reader per run, the file watcher, a tick timer) only send events. The watcher also shares one flag with the main thread, for a change that waits (10): the main thread clears it before it reads the file, so that a change during the read sends a new event. The thread of the log writes the sections, so that a slow disk never blocks the main thread. Its channel holds 64 messages: while it is full, the main thread reads no output of the runs that write to the log, so that a slow disk slows their programs, as a slow view does, and the output in memory stays bounded. One writer per run writes the keys to its PTY: a write to a program that reads no input would block the main thread.
 - Control events (keys, paste, resize, signals, file change) go to their own channel. The loop handles them before pending output, so keys stay responsive while a block prints a lot.
-- After output, the loop reads the events of the next 16 ms before it draws: a program that prints a lot redraws the view at most about 60 times a second, and at least as often, since the frame ends after 16 ms even while output keeps coming.
+- After output, or a turn of the wheel, the loop reads the events of the next 16 ms before it draws: a program that prints a lot redraws the view at most about 60 times a second, and at least as often, since the frame ends after 16 ms even while output keeps coming.
 - Each run sends its output, then its exit status, through its own bounded channel, so that the end of a run never comes before its output. A slow UI slows the program, and no output is lost.
 - The channel of a run goes away with the run, so that a message from an old run never reaches a new run of the same block (upmd issue K5, see 18).
 

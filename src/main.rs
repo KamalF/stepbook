@@ -22,7 +22,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::cursor::Show;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, Event, KeyCode,
-    KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
 };
 use ratatui::crossterm::terminal::{
     BeginSynchronizedUpdate, Clear, ClearType, DisableLineWrap, EnableLineWrap,
@@ -845,11 +845,19 @@ impl App {
             }
             return None;
         }
+        // ctrl-o leaves, and so does a key or a paste on a screen too small
+        // for the view, which does not show what it does (spec 6.1, 7.2).
         if let Some(i) = self.view.input_block() {
-            if self.view.line.is_some() {
-                self.edit(i, event, size);
-            } else if !self.send(i, event, size) {
+            let key = |key: &KeyEvent| key.kind != KeyEventKind::Release;
+            let typed =
+                matches!(event, Event::Key(k) if key(k)) || matches!(event, Event::Paste(_));
+            let ctrl_o = matches!(event, Event::Key(k) if key(k) && is_ctrl_o(k));
+            if typed && (ctrl_o || view::too_small(size)) {
                 self.leave(size);
+            } else if self.view.line.is_some() {
+                self.edit(i, event);
+            } else {
+                self.send(i, event);
             }
             return None;
         }
@@ -911,32 +919,20 @@ impl App {
 
     /// A tap or a turn of the wheel, in touch mode (spec 7.5). On a screen
     /// too small for the view, which shows only a message, it does nothing.
-    /// While a question shows, a tap answers no, and the wheel does
-    /// nothing: `y` shows the selected block before it runs the block of
-    /// the question, so the selection must not move.
+    /// While a question shows, the wheel does nothing: `y` shows the
+    /// selected block before it runs the block of the question, so the
+    /// selection must not move.
     fn mouse(&mut self, mouse: &MouseEvent, size: Size) -> Option<Exit> {
         if view::too_small(size) {
             return None;
         }
-        let at = ratatui::layout::Position::new(mouse.column, mouse.row);
-        if self.question.is_some() {
-            let yes = self.view.hit(at, size) == view::Hit::Button(view::Button::Yes);
-            return match mouse.kind {
-                MouseEventKind::Down(_) if yes => self.handle(&press(KeyCode::Char('y')), size),
-                MouseEventKind::Down(_) => self.handle(&press(KeyCode::Char('n')), size),
-                _ => None,
-            };
-        }
         match mouse.kind {
-            MouseEventKind::Down(MouseButton::Left) => match self.view.hit(at, size) {
-                view::Hit::Button(button) => {
-                    self.last_tap = None;
-                    return self.button(button, size);
-                }
-                hit => self.tap(hit, Instant::now(), size),
-            },
-            MouseEventKind::ScrollUp => self.wheel(-1, size),
-            MouseEventKind::ScrollDown => self.wheel(1, size),
+            MouseEventKind::Down(_) => {
+                let at = ratatui::layout::Position::new(mouse.column, mouse.row);
+                return self.tap(self.view.hit(at, size), Instant::now(), size);
+            }
+            MouseEventKind::ScrollUp if self.question.is_none() => self.wheel(true, size),
+            MouseEventKind::ScrollDown if self.question.is_none() => self.wheel(false, size),
             _ => {}
         }
         None
@@ -946,25 +942,16 @@ impl App {
     /// always asks: a stray tap must not end the session.
     fn button(&mut self, button: view::Button, size: Size) -> Option<Exit> {
         let key = match button {
-            view::Button::Run => KeyCode::Enter,
-            view::Button::Input => KeyCode::Char('i'),
-            view::Button::Output => KeyCode::Char('o'),
-            view::Button::Yes => KeyCode::Char('y'),
-            view::Button::No => KeyCode::Char('n'),
-            view::Button::Send => KeyCode::Enter,
-            view::Button::Cancel => KeyCode::Esc,
-            view::Button::Back => return self.handle(&ctrl_o(), size),
+            view::Button::Run | view::Button::Send => press(KeyCode::Enter),
+            view::Button::Input => press(KeyCode::Char('i')),
+            view::Button::Output => press(KeyCode::Char('o')),
+            view::Button::Yes => press(KeyCode::Char('y')),
+            view::Button::No => press(KeyCode::Char('n')),
+            view::Button::Cancel => press(KeyCode::Esc),
+            view::Button::Back => ctrl('o'),
             view::Button::Type => {
-                let run = self
-                    .view
-                    .input_block()
-                    .and_then(|i| self.ran.get(&i)?.run.as_ref());
-                if let Some(run) = run {
-                    let masked = run.hides_input();
-                    self.view.line = Some(view::LineEdit {
-                        text: String::new(),
-                        masked,
-                    });
+                if self.view.input_block().is_some() {
+                    self.view.line = Some(view::LineEdit::default());
                 }
                 return None;
             }
@@ -973,80 +960,63 @@ impl App {
                 return None;
             }
         };
-        self.handle(&press(key), size)
+        self.handle(&key, size)
     }
 
-    /// A tap on `hit`, at `now`. In the document view, a tap on a block
+    /// A tap on `hit`, at `now`. While a question shows, a tap anywhere but
+    /// on a button answers no. In the document view, a tap on a block
     /// selects it, and a second tap on it within `DOUBLE_TAP` acts as
     /// Enter. The view does not scroll on the first tap: the block must
     /// stay under the finger for the second one. A tap on the sidebar
     /// selects its block, as j and k do.
-    fn tap(&mut self, hit: view::Hit, now: Instant, size: Size) {
+    fn tap(&mut self, hit: view::Hit, now: Instant, size: Size) -> Option<Exit> {
         let last = self.last_tap.take();
-        if self.view.mode != view::Mode::Normal {
-            return;
-        }
         match hit {
+            view::Hit::Button(button) => return self.button(button, size),
+            _ if self.question.is_some() => return self.handle(&press(KeyCode::Char('n')), size),
+            _ if self.view.mode != view::Mode::Normal => {}
             view::Hit::Block(i) => {
                 let double = last.is_some_and(|(j, at)| j == i && now - at < DOUBLE_TAP);
-                match double && self.view.selected == Some(i) {
-                    true => {
-                        self.handle(&press(KeyCode::Enter), size);
-                    }
-                    false => {
-                        self.view.selected = Some(i);
-                        self.last_tap = Some((i, now));
-                    }
+                if double && self.view.selected == Some(i) {
+                    return self.handle(&press(KeyCode::Enter), size);
                 }
+                self.view.selected = Some(i);
+                self.last_tap = Some((i, now));
             }
             view::Hit::Sidebar(i) => self.view.select(i, size),
-            // `mouse` takes the taps on the buttons.
-            view::Hit::Button(_) | view::Hit::Nothing => {}
+            view::Hit::Nothing => {}
         }
+        None
     }
 
-    /// A turn of the wheel, `rows` down if positive (spec 7.5).
-    fn wheel(&mut self, rows: isize, size: Size) {
+    /// A turn of the wheel, `up` or down (spec 7.5). In the full-screen
+    /// view of a program on the alternate screen, it sends an arrow, as a
+    /// terminal does without mouse reports: less and htop scroll.
+    fn wheel(&mut self, up: bool, size: Size) {
         self.last_tap = None;
+        let key = press(if up { KeyCode::Up } else { KeyCode::Down });
         match &self.view.mode {
-            view::Mode::Normal => self.view.scroll_rows(rows, size, true),
-            // The selection is the block that takes the keys.
-            view::Mode::Input(_) => self.view.scroll_rows(rows, size, false),
+            view::Mode::Normal | view::Mode::Input(_) => {
+                self.view.scroll_rows(if up { -1 } else { 1 }, size);
+            }
             view::Mode::Full(full) => {
                 let i = full.block;
-                match self.ran.get(&i).and_then(|ran| ran.run.as_ref()) {
-                    // As a terminal does on its alternate screen without
-                    // mouse reports: less and htop scroll.
-                    Some(run) if self.view.alternate(i) => {
-                        let code = if rows < 0 { KeyCode::Up } else { KeyCode::Down };
-                        let key = KeyEvent::new(code, KeyModifiers::NONE);
-                        run.write(&term::key_bytes(&key, run.screen.application_cursor()));
-                    }
-                    Some(_) => {}
-                    None => self.view.scroll_full(-rows, size),
+                match (self.view.running(i), self.view.alternate(i)) {
+                    (true, true) => self.send(i, &key),
+                    (true, false) => {}
+                    (false, _) => self.browse(&key, size),
                 }
             }
         }
     }
 
     /// A key or a paste in the line editor of block `i` (spec 7.5). The line
-    /// reaches the program only on Enter, in one write. As in input mode,
-    /// ctrl-o leaves, and so does a key or a paste on a screen too small
-    /// for the view.
-    fn edit(&mut self, i: usize, event: &Event, size: Size) {
-        let Some(run) = self.ran.get(&i).and_then(|ran| ran.run.as_ref()) else {
+    /// reaches the program only on Enter, in one write.
+    fn edit(&mut self, i: usize, event: &Event) {
+        let run = self.ran.get(&i).and_then(|ran| ran.run.as_ref());
+        let (Some(run), Some(line)) = (run, &mut self.view.line) else {
             return;
         };
-        let Some(line) = &mut self.view.line else {
-            return;
-        };
-        let typed = matches!(event, Event::Key(key) if key.kind != KeyEventKind::Release)
-            || matches!(event, Event::Paste(_));
-        let leave = matches!(event, Event::Key(key) if is_ctrl_o(key)) || view::too_small(size);
-        if typed && leave {
-            self.leave(size);
-            return;
-        }
         let room = |text: &String, more: usize| text.len() + more <= MAX_LINE;
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
@@ -1055,12 +1025,8 @@ impl App {
                     bytes.push(b'\r');
                     run.write(&bytes);
                     self.view.line = None;
-                    return;
                 }
-                KeyCode::Esc => {
-                    self.view.line = None;
-                    return;
-                }
+                KeyCode::Esc => self.view.line = None,
                 KeyCode::Backspace => {
                     line.text.pop();
                 }
@@ -1086,27 +1052,21 @@ impl App {
             }
             _ => {}
         }
-        line.masked = run.hides_input();
     }
 
     /// Sends a key or a paste to the run of block `i`, in input mode or in
-    /// its full-screen view, and returns whether to go on. `ctrl-o` leaves,
-    /// and so does any key or paste on a screen too small for the view,
-    /// which does not show what they do (spec 6.1, 7.2).
-    /// A paste of lines to a program that did not turn on bracketed paste
-    /// waits for a `y` in the footer: each line would run.
-    /// stepbook keeps bracketed paste on in the outer terminal, which then
-    /// takes every paste for safe and gives no warning of its own.
-    fn send(&mut self, i: usize, event: &Event, size: Size) -> bool {
+    /// its full-screen view. A paste of lines to a program that did not
+    /// turn on bracketed paste waits for a `y` in the footer: each line
+    /// would run. stepbook keeps bracketed paste on in the outer terminal,
+    /// which then takes every paste for safe and gives no warning of its
+    /// own.
+    fn send(&mut self, i: usize, event: &Event) {
         let Some(run) = self.ran.get(&i).and_then(|ran| ran.run.as_ref()) else {
-            return true;
+            return;
         };
         let mut lines = 0;
         let bytes = match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
-                if is_ctrl_o(key) {
-                    return false;
-                }
                 term::key_bytes(key, run.screen.application_cursor())
             }
             Event::Paste(text) => {
@@ -1119,21 +1079,17 @@ impl App {
                 }
                 term::paste_bytes(text, bracketed)
             }
-            _ => return true,
+            _ => return,
         };
-        if view::too_small(size) {
-            return false;
-        }
         if lines == 0 {
             run.write(&bytes);
-            return true;
+            return;
         }
         self.ask(Question::Paste {
             block: i,
             bytes,
             lines,
         });
-        true
     }
 
     fn just_ended(&self, i: usize) -> bool {
@@ -1552,6 +1508,12 @@ impl App {
         if std::mem::take(&mut self.reapply) && self.apply(size).1 {
             self.notify("keys off for 1 s: the selection moved".into());
         }
+        // The line editor hides its line while the program hides input,
+        // which can start while the user types (spec 7.5).
+        let run = (self.view.input_block()).and_then(|i| self.ran.get(&i)?.run.as_ref());
+        if let (Some(run), Some(line)) = (run, &mut self.view.line) {
+            line.masked = run.hides_input();
+        }
         // The blocks whose terminal the reader held: their rows wait for a
         // later frame, as do those that the full-screen view hides.
         let mut later = BTreeSet::new();
@@ -1639,12 +1601,6 @@ impl App {
                 let hides = run.hides_input();
                 let waiting = hides && ran.hid;
                 ran.hid = hides;
-                // The program can turn the echo off while the user types.
-                if self.view.input_block() == Some(i)
-                    && let Some(line) = &mut self.view.line
-                {
-                    line.masked = hides;
-                }
                 // Output that leaves the alternate screen starts no wait.
                 if self.view.set_waiting(i, waiting) && waiting && !ran.screen.alternate() {
                     self.bell = true;
@@ -1747,10 +1703,13 @@ fn event_loop(
                         waiting = Some(event);
                         break;
                     }
+                    let Some(wait) = frame_wait(&event) else {
+                        continue;
+                    };
                     if let Some(exit) = app.handle(&event, size) {
                         return Ok(exit);
                     }
-                    Duration::ZERO
+                    wait
                 }
                 Incoming::Control(Control::Signal(signal)) => return Ok(Exit::Signal(signal)),
                 Incoming::Control(Control::Log(text)) => {
@@ -1774,6 +1733,21 @@ fn event_loop(
             };
             frame.get_or_insert(Instant::now() + wait);
         }
+    }
+}
+
+/// How long the events after `event` can join the frame that it starts:
+/// none after a key or a tap; `FRAME` after a turn of the wheel, as after
+/// output, since a swipe sends a burst of them. A release or a move of the
+/// mouse changes nothing, and starts no frame (spec 7.5).
+fn frame_wait(event: &Event) -> Option<Duration> {
+    match event {
+        Event::Mouse(mouse) => match mouse.kind {
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => Some(FRAME),
+            MouseEventKind::Down(_) => Some(Duration::ZERO),
+            _ => None,
+        },
+        _ => Some(Duration::ZERO),
     }
 }
 
@@ -1804,8 +1778,9 @@ fn press(code: KeyCode) -> Event {
     Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
 }
 
-fn ctrl_o() -> Event {
-    Event::Key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL))
+/// The press of a key with ctrl.
+fn ctrl(c: char) -> Event {
+    Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
 }
 
 /// Whether an event is a tap, a press of a mouse button (spec 7.5).
@@ -1872,6 +1847,7 @@ fn action(event: &Event, size: Size) -> Option<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::crossterm::event::MouseButton;
 
     const SIZE: Size = Size::new(80, 24);
 
@@ -2806,10 +2782,6 @@ mod tests {
         let ran = &app.ran[&0];
         ran.run.as_ref().unwrap().write(b"\n");
         read_until(&mut app, SIZE, |app| !running(app));
-    }
-
-    fn ctrl(c: char) -> Event {
-        Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
     }
 
     #[test]
@@ -3852,12 +3824,21 @@ seq 100
         read_until(&mut app, SIZE, |app| !running(app));
     }
 
+    /// Waits until the terminal of the run of block 0 hides input.
+    fn until_hides_input(app: &App) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !app.ran[&0].run.as_ref().unwrap().hides_input() {
+            assert!(Instant::now() < deadline, "no prompt");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Taps Run, Input and Type: the line editor of block 0 opens.
     fn open_line_editor(app: &mut App) {
         tap_at(app, 0, 22);
         tap_at(app, 25, 22);
         tap_at(app, 79, 22);
-        assert!(app.view.editing().is_some());
+        assert!(app.view.line.is_some());
     }
 
     fn type_text(app: &mut App, text: &str) {
@@ -3874,7 +3855,7 @@ seq 100
         open_line_editor(&mut app);
         type_text(&mut app, "dropped");
         key(&mut app, KeyCode::Esc);
-        assert!(app.view.editing().is_none() && app.view.mode == view::Mode::Input(0));
+        assert!(app.view.line.is_none() && app.view.mode == view::Mode::Input(0));
         tap_at(&mut app, 79, 22);
         type_text(&mut app, "ab");
         key(&mut app, KeyCode::Backspace);
@@ -3907,14 +3888,11 @@ seq 100
         let block = "```bash\nIFS= read -rs pw\necho \"got $pw\"\n```\n";
         let mut app = touch_app(block, tmp.path());
         tap_at(&mut app, 0, 22);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !app.ran[&0].run.as_ref().unwrap().hides_input() {
-            assert!(Instant::now() < deadline, "no prompt");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        until_hides_input(&app);
         tap_at(&mut app, 25, 22);
         tap_at(&mut app, 79, 22);
         type_text(&mut app, "s3");
+        app.refresh(SIZE);
         assert_eq!(
             app.view.line,
             Some(view::LineEdit {
@@ -3947,6 +3925,9 @@ seq 100
     fn the_line_editor_closes_when_the_keys_no_longer_go_to_the_program() {
         let tmp = tempfile::tempdir().unwrap();
         let mut app = touch_app("```bash\nread\nread\n```\n", tmp.path());
+        // Type opens nothing out of input mode.
+        app.button(view::Button::Type, SIZE);
+        assert_eq!(app.view.line, None);
         // ctrl-o leaves input mode.
         open_line_editor(&mut app);
         app.handle(&ctrl('o'), SIZE);
@@ -3957,8 +3938,7 @@ seq 100
         // A key on a screen too small for the view leaves it too.
         tap_at(&mut app, 25, 22);
         tap_at(&mut app, 79, 22);
-        let x = Event::Key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
-        app.handle(&x, Size::new(30, 6));
+        app.handle(&press(KeyCode::Char('x')), Size::new(30, 6));
         assert_eq!(
             (&app.view.mode, &app.view.line),
             (&view::Mode::Normal, &None)
@@ -3977,17 +3957,25 @@ seq 100
         let block = "```bash\nsleep 0.3\nIFS= read -rs pw\necho \"got $pw\"\n```\n";
         let mut app = touch_app(block, tmp.path());
         open_line_editor(&mut app);
+        app.refresh(SIZE);
         assert_eq!(app.view.line.as_ref().map(|line| line.masked), Some(false));
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !app.ran[&0].run.as_ref().unwrap().hides_input() {
-            assert!(Instant::now() < deadline, "no prompt");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        app.tick();
+        until_hides_input(&app);
+        app.refresh(SIZE);
         assert_eq!(app.view.line.as_ref().map(|line| line.masked), Some(true));
         type_text(&mut app, "pw");
         key(&mut app, KeyCode::Enter);
         read_until(&mut app, SIZE, |app| !running(app));
         assert_eq!(output(&app, 0), "got pw");
+    }
+
+    #[test]
+    fn a_turn_of_the_wheel_shares_its_frame_and_a_release_starts_none() {
+        let wait = |kind| frame_wait(&mouse(kind, 0, 0));
+        assert_eq!(wait(MouseEventKind::ScrollDown), Some(FRAME));
+        assert_eq!(wait(MouseEventKind::ScrollUp), Some(FRAME));
+        assert_eq!(wait(TAP), Some(Duration::ZERO));
+        assert_eq!(wait(MouseEventKind::Up(MouseButton::Left)), None);
+        assert_eq!(wait(MouseEventKind::Moved), None);
+        assert_eq!(frame_wait(&press(KeyCode::Enter)), Some(Duration::ZERO));
     }
 }

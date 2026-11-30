@@ -242,8 +242,7 @@ impl View {
             self.draw_full(frame, full);
             return;
         }
-        let (sidebar, document, footer) = self.areas(frame.area());
-        let (_, _, bar) = self.split(frame.area());
+        let (sidebar, document) = self.areas(frame.area());
         if let Some(sidebar) = sidebar {
             self.draw_sidebar(frame, sidebar);
         }
@@ -275,7 +274,6 @@ impl View {
             frame.buffer_mut().set_line(text.x, y, &line, text.width);
         }
         if let Mode::Input(i) = self.mode
-            && self.editing().is_none()
             && let Some((line, column)) = self.outputs[i].cursor
         {
             let row = shown.block(i).end + line;
@@ -287,24 +285,31 @@ impl View {
                 frame.set_cursor_position((text.x + x as u16, y));
             }
         }
-        self.draw_footer(frame, footer);
-        self.draw_bar(frame, bar);
+        self.draw_bottom(frame);
     }
 
-    /// The footer, with the cursor at the end of the line editor.
-    fn draw_footer(&self, frame: &mut Frame, footer: Rect) {
-        let line = self.footer(footer.width);
-        if self.question.is_none() && self.editing().is_some() {
-            let x = (line.width() as u16).min(footer.width.saturating_sub(1));
-            frame.set_cursor_position((footer.x + x, footer.y));
-        }
+    /// The footer, then the button bar of touch mode. The line editor takes
+    /// the footer, and the cursor, which the frame takes from its last
+    /// position: that of the program, if any, came before.
+    fn draw_bottom(&self, frame: &mut Frame) {
+        let (_, footer, bar) = self.split(frame.area());
+        let line = match (&self.question, &self.line) {
+            (None, Some(edit)) => {
+                let line = line_footer(edit, footer.width);
+                let x = text_width(&line.spans) as u16;
+                frame.set_cursor_position((footer.x + x, footer.y));
+                line
+            }
+            _ => self.footer(footer.width),
+        };
         frame.render_widget(line, footer);
+        self.draw_bar(frame, bar);
     }
 
     /// The full-screen view: only the terminal of the block, so that a
     /// selection copies its text alone (spec 6.4), then the footer.
     fn draw_full(&self, frame: &mut Frame, full: &Full) {
-        let (area, footer, bar) = self.split(frame.area());
+        let (area, _, _) = self.split(frame.area());
         let lines = &full.rows.lines;
         // After the run, the view ends `scroll` lines above the last line.
         let height = usize::from(area.height);
@@ -316,23 +321,16 @@ impl View {
             frame.buffer_mut().set_line(area.x, y, line, area.width);
         }
         if let Some((row, column)) = full.rows.cursor
-            && self.editing().is_none()
             && row < height
             && column < area.width
         {
             frame.set_cursor_position((area.x + column, area.y + row as u16));
         }
-        self.draw_footer(frame, footer);
-        self.draw_bar(frame, bar);
+        self.draw_bottom(frame);
     }
 
     pub fn running(&self, i: usize) -> bool {
         matches!(self.statuses[i], Some(Status::Running(_)))
-    }
-
-    /// The line editor, while the keys go to a program.
-    pub fn editing(&self) -> Option<&LineEdit> {
-        self.line.as_ref().filter(|_| self.input_block().is_some())
     }
 
     /// The block whose program the keys go to: in input mode, or in the
@@ -361,9 +359,6 @@ impl View {
     /// name (spec 6.5).
     fn footer(&self, width: u16) -> Line<'static> {
         let reversed = Style::new().add_modifier(Modifier::REVERSED);
-        if let (None, Some(line)) = (&self.question, self.editing()) {
-            return line_footer(line, width);
-        }
         let state = (&self.question, self.input_block(), &self.mode, &self.notice);
         let label = match (self.input_block(), &self.mode) {
             (Some(_), _) => " INPUT ",
@@ -409,13 +404,12 @@ impl View {
         Line::from(spans.concat())
     }
 
-    /// The areas of the sidebar (none on a narrow screen), of the document
-    /// view and of the footer. The sidebar and the document view share the
-    /// border between them.
-    fn areas(&self, screen: Rect) -> (Option<Rect>, Rect, Rect) {
-        let (main, footer, _) = self.split(screen);
+    /// The areas of the sidebar (none on a narrow screen) and of the
+    /// document view. They share the border between them.
+    fn areas(&self, screen: Rect) -> (Option<Rect>, Rect) {
+        let (main, _, _) = self.split(screen);
         if main.width < SIDEBAR_SCREEN_WIDTH {
-            return (None, main, footer);
+            return (None, main);
         }
         let width = self.sidebar;
         let sidebar = Rect {
@@ -427,14 +421,14 @@ impl View {
             width: main.width - width,
             ..main
         };
-        (Some(sidebar), document, footer)
+        (Some(sidebar), document)
     }
 
     /// The rows of the document view on `screen`, the area of its text, and
     /// the scroll, no more than the largest one. The keys and the drawing
     /// both use it, so that they agree on the height of the view.
     fn shown(&self, screen: Rect) -> (Shown, Rect, usize) {
-        let (_, document, _) = self.areas(screen);
+        let (_, document) = self.areas(screen);
         let text = self.document_block().inner(document);
         let shown = self.shown_at(usize::from(text.width));
         let scroll = self.scroll.min(shown.max_scroll(usize::from(text.height)));
@@ -688,10 +682,14 @@ impl View {
             .merge_borders(MergeStrategy::Exact)
     }
 
-    fn draw_sidebar(&self, frame: &mut Frame, area: Rect) {
-        let block = Block::bordered()
+    fn sidebar_block(&self) -> Block<'static> {
+        Block::bordered()
             .title(" blocks ")
-            .merge_borders(MergeStrategy::Exact);
+            .merge_borders(MergeStrategy::Exact)
+    }
+
+    fn draw_sidebar(&self, frame: &mut Frame, area: Rect) {
+        let block = self.sidebar_block();
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let first = self.sidebar_first(inner.height);
@@ -742,7 +740,7 @@ impl View {
         if self.question.is_some() {
             return vec![(Button::Yes, true), (Button::No, true)];
         }
-        if self.editing().is_some() {
+        if self.line.is_some() {
             return vec![(Button::Send, true), (Button::Cancel, true)];
         }
         if self.input_block().is_some() {
@@ -792,11 +790,9 @@ impl View {
     }
 
     /// What a tap at `at` is on, on a screen of `size`, as the last frame
-    /// drew it.
+    /// drew it. The caller checks that the screen is not too small for the
+    /// view: the layout of a crafted file at a tiny width costs too much.
     pub fn hit(&self, at: Position, size: Size) -> Hit {
-        if too_small(size) {
-            return Hit::Nothing;
-        }
         let (_, _, bar) = self.split(screen(size));
         if bar.contains(at) {
             let buttons = self.buttons();
@@ -810,9 +806,9 @@ impl View {
         if let Mode::Full(_) = self.mode {
             return Hit::Nothing;
         }
-        let (sidebar, document, _) = self.areas(screen(size));
+        let (sidebar, document) = self.areas(screen(size));
         if let Some(sidebar) = sidebar {
-            let inner = Block::bordered().inner(sidebar);
+            let inner = self.sidebar_block().inner(sidebar);
             if inner.contains(at) {
                 let i = self.sidebar_first(inner.height) + usize::from(at.y - inner.y);
                 return match i < self.doc.blocks.len() {
@@ -895,7 +891,7 @@ impl View {
             .saturating_add_signed(pages * height as isize)
             .min(shown.max_scroll(height));
         let view = self.scroll..self.scroll + height;
-        if let Some(i) = self.first_in_view(&shown, &view) {
+        if let Some(i) = shown.first_in_view(&view) {
             let backwards = self
                 .selected
                 .is_some_and(|s| (i as isize - s as isize) * pages < 0);
@@ -906,39 +902,30 @@ impl View {
     }
 
     /// Scrolls by `rows`, down if positive, as a turn of the wheel does in
-    /// touch mode (spec 7.5). If `follow`, and the view no longer shows the
-    /// info line or the code of the selected block, the selection moves as
-    /// for Page Down. Any block that the view shows can take it: the
-    /// selected block is out of the view.
-    pub fn scroll_rows(&mut self, rows: isize, size: Size, follow: bool) {
+    /// touch mode (spec 7.5). In the document view, if the view no longer
+    /// shows the info line or the code of the selected block, the selection
+    /// moves as for Page Down. Any block that the view shows can take it:
+    /// the selected block is out of the view. In input mode, the selection
+    /// stays: it is the block that takes the keys.
+    pub fn scroll_rows(&mut self, rows: isize, size: Size) {
         let (shown, text, scroll) = self.shown(screen(size));
         let height = usize::from(text.height);
         self.scroll = (scroll.saturating_add_signed(rows)).min(shown.max_scroll(height));
         let view = self.scroll..self.scroll + height;
-        let hidden = |i: usize| {
-            let block = shown.block(i);
-            block.start >= view.end || block.end <= view.start
-        };
-        if follow
-            && self.selected.is_some_and(hidden)
-            && let Some(i) = self.first_in_view(&shown, &view)
+        if self.mode == Mode::Normal
+            && self
+                .selected
+                .is_some_and(|s| !overlaps(&shown.block(s), &view))
+            && let Some(i) = shown.first_in_view(&view)
         {
             self.selected = Some(i);
         }
     }
+}
 
-    /// The first block whose info line is in `view`, else the first block
-    /// in it.
-    fn first_in_view(&self, shown: &Shown, view: &Range<usize>) -> Option<usize> {
-        let blocks: Vec<_> = (0..self.doc.blocks.len()).map(|i| shown.block(i)).collect();
-        let in_view = blocks.iter().position(|b| view.contains(&b.start));
-        let overlap = || {
-            blocks
-                .iter()
-                .position(|b| b.start < view.end && b.end > view.start)
-        };
-        in_view.or_else(overlap)
-    }
+/// Whether two ranges of rows share a row.
+fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
+    a.start < b.end && a.end > b.start
 }
 
 /// The width of the sidebar, with its left border.
@@ -1025,6 +1012,23 @@ impl Shown {
     /// page gives the start of its code, where its info rows go.
     fn top(&self, i: usize) -> usize {
         self.page.tops[i] + self.above[i]
+    }
+
+    /// The first block whose info line is in `view`, else the first block
+    /// in it. Blocks come in order and never share a row, so only the
+    /// block before the first one that starts in the view can reach into
+    /// it from above.
+    fn first_in_view(&self, view: &Range<usize>) -> Option<usize> {
+        let first = self.starts.partition_point(|&start| start < view.start);
+        if self
+            .starts
+            .get(first)
+            .is_some_and(|&start| start < view.end)
+        {
+            return Some(first);
+        }
+        let before = first.checked_sub(1)?;
+        overlaps(&self.block(before), view).then_some(before)
     }
 
     fn row(&self, row: usize) -> Row {
@@ -1407,7 +1411,6 @@ fn table(aligns: &[Alignment], rows: &[Vec<Cell>], width: usize) -> Vec<Line<'st
     lines
 }
 
-/// Cuts styled text to `width` columns. Cut text ends with `…`.
 /// The footer of the line editor: the mode, then the end of the line that
 /// fits, with a column left for the cursor (spec 7.5).
 fn line_footer(line: &LineEdit, width: u16) -> Line<'static> {
@@ -1455,6 +1458,7 @@ fn tail(text: &[Span], width: usize) -> Vec<Span<'static>> {
     join_styles(&kept)
 }
 
+/// Cuts styled text to `width` columns. Cut text ends with `…`.
 fn truncate(text: &[Span], width: usize) -> Vec<Span<'static>> {
     let mut kept: Vec<Glyph> = Vec::new();
     let mut used = 0;
@@ -2422,6 +2426,15 @@ pub(crate) mod tests {
         screen.rsplit_once('\n').unwrap().0.to_string()
     }
 
+    /// The cursor of the frame that `view` draws on a screen of `size`, if
+    /// it shows.
+    fn cursor(view: &View, size: Size) -> Option<(u16, u16)> {
+        let mut terminal = Terminal::new(TestBackend::new(size.width, size.height)).unwrap();
+        terminal.draw(|frame| view.draw(frame)).unwrap();
+        let backend = terminal.backend();
+        (backend.cursor_visible()).then(|| backend.cursor_position().into())
+    }
+
     fn view(markdown: &str) -> View {
         View::new(parse(markdown), "run.md".into())
     }
@@ -2808,14 +2821,7 @@ pub(crate) mod tests {
             ended_on_alternate: false,
         };
         view.set_output(0, rows, Size::new(80, 30));
-        let cursor = |view: &View, height| {
-            let mut terminal = Terminal::new(TestBackend::new(80, height)).unwrap();
-            terminal.draw(|frame| view.draw(frame)).unwrap();
-            let backend = terminal.backend();
-            backend
-                .cursor_visible()
-                .then(|| backend.cursor_position().into())
-        };
+        let cursor = |view: &View, height| cursor(view, Size::new(80, height));
         assert_eq!(cursor(&view, 30), None);
         view.mode = Mode::Input(0);
         // The text starts at column 14, after the sidebar, a border and a
@@ -3285,20 +3291,22 @@ pub(crate) mod tests {
         let mut view = steps();
         // Block 0 has its info line on row 5 and its code on 6 and 7, block
         // 1 on rows 14 to 16. The view shows 6 rows.
-        view.scroll_rows(1, SMALL, true);
+        view.scroll_rows(1, SMALL);
         assert_eq!(position(&view), (Some(0), 1));
         // Rows 8 to 13: no block, so the selection stays.
-        view.scroll_rows(7, SMALL, true);
+        view.scroll_rows(7, SMALL);
         assert_eq!(position(&view), (Some(0), 8));
-        view.scroll_rows(1, SMALL, true);
+        view.scroll_rows(1, SMALL);
         assert_eq!(position(&view), (Some(1), 9));
-        view.scroll_rows(-9, SMALL, true);
+        view.scroll_rows(-9, SMALL);
         assert_eq!(position(&view), (Some(0), 0));
-        view.scroll_rows(14, SMALL, false);
+        // In input mode, the selection takes the keys.
+        view.mode = Mode::Input(0);
+        view.scroll_rows(14, SMALL);
         assert_eq!(position(&view), (Some(0), 14));
-        view.scroll_rows(-100, SMALL, false);
+        view.scroll_rows(-100, SMALL);
         assert_eq!(view.scroll, 0);
-        view.scroll_rows(100, SMALL, false);
+        view.scroll_rows(100, SMALL);
         assert_eq!(view.scroll, 29);
     }
 
@@ -3331,8 +3339,8 @@ pub(crate) mod tests {
         // On a narrow screen, the document view takes the sidebar's place.
         let narrow = Size::new(60, 16);
         assert_eq!(view.hit(Position::new(1, 6), narrow), Hit::Block(0));
-        // Under the end of the document, on a screen too small, and in the
-        // full-screen view, a tap is on nothing.
+        // Under the end of the document, and in the full-screen view, a tap
+        // is on nothing.
         let short = self::view(
             "```bash
 ls
@@ -3341,10 +3349,6 @@ ls
         );
         assert_eq!(hit(&short, 20, 2), Hit::Block(0));
         assert_eq!(hit(&short, 20, 4), Hit::Nothing);
-        assert_eq!(
-            view.hit(Position::new(20, 6), Size::new(80, 7)),
-            Hit::Nothing
-        );
         view.mode = Mode::Full(Full {
             block: 0,
             rows: Rows::default(),
@@ -3437,20 +3441,15 @@ ls
         │       Send       │ │     Cancel      │
         └──────────────────┘ └─────────────────┘
         ");
-        let footer = |view: &View| markup(&[view.footer(40)]);
-        view.line = Some(LineEdit {
-            text: "0123456789".repeat(4),
-            masked: false,
-        });
-        assert_snapshot!(footer(&view), @"«r: TYPE »  > …2345678901234567890123456789");
-        view.line = Some(LineEdit {
-            text: "pässword".into(),
-            masked: true,
-        });
-        assert_snapshot!(footer(&view), @"«r: TYPE »  > ********");
-        // The editor shows only while the keys go to the program.
-        view.mode = Mode::Normal;
-        assert_snapshot!(footer(&view), @"«r: NORMAL »  check");
+        let footer = |text: &str, masked| {
+            let line = LineEdit {
+                text: text.into(),
+                masked,
+            };
+            markup(&[line_footer(&line, 40)])
+        };
+        assert_snapshot!(footer(&"0123456789".repeat(4), false), @"«r: TYPE »  > …2345678901234567890123456789");
+        assert_snapshot!(footer("pässword", true), @"«r: TYPE »  > ********");
     }
 
     #[test]
@@ -3474,17 +3473,13 @@ ls
         };
         view.set_output(0, rows, Size::new(40, 9));
         view.mode = Mode::Input(0);
-        let cursor = |view: &View| {
-            let mut terminal = Terminal::new(TestBackend::new(40, 9)).unwrap();
-            terminal.draw(|frame| view.draw(frame)).unwrap();
-            terminal.get_cursor_position().unwrap()
-        };
-        assert_eq!(cursor(&view), Position::new(6, 3));
+        let size = Size::new(40, 9);
+        assert_eq!(cursor(&view, size), Some((6, 3)));
         view.line = Some(LineEdit {
             text: "ab".into(),
             masked: false,
         });
-        assert_eq!(cursor(&view), Position::new(12, 5));
+        assert_eq!(cursor(&view, size), Some((12, 5)));
     }
 
     #[test]
