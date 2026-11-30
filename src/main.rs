@@ -603,9 +603,10 @@ struct App {
     /// none until it does: both move every target, and a tap in the next
     /// second does nothing (spec 7.5).
     reshaped: Option<Instant>,
-    /// When the frame after the last tap that changed the buttons of the
-    /// bar left stepbook, or none until it does: a tap on the bar soon
-    /// after does nothing (spec 7.5).
+    /// When the frame after the last tap that changed the buttons, the
+    /// scroll or the selection, or after the last turn of the wheel that
+    /// moved the selection, left stepbook, or none until it does: a tap on
+    /// the bar soon after does nothing (spec 7.5).
     bar_changed: Option<Instant>,
     /// A pause of the keys started, and lasts until 1 s after the frame
     /// that shows it leaves stepbook.
@@ -1041,9 +1042,7 @@ impl App {
                 let moved = row.is_some_and(|(_, changed)| within(*changed, at, PAUSE));
                 let hit = match self.view.hit(position, size) {
                     view::Hit::Block(_) if moved => {
-                        if self.view.mode == view::Mode::Normal && self.question.is_none() {
-                            self.moved_notice();
-                        }
+                        self.moved_notice();
                         view::Hit::Nothing
                     }
                     hit => hit,
@@ -1119,7 +1118,9 @@ impl App {
         // reload renumbers the blocks: a tap aimed at the frame before
         // would hit what the new frame put there.
         if within(self.reshaped, now, PAUSE) {
-            self.moved_notice();
+            if matches!(hit, view::Hit::Block(_)) {
+                self.moved_notice();
+            }
             return None;
         }
         match hit {
@@ -1139,15 +1140,15 @@ impl App {
                     return self.handle_at(&press(KeyCode::Enter), now, size);
                 }
                 self.view.selected = Some(i);
-                // The footer shows the selected block again.
-                if self.view.notice.as_deref() == Some(MOVED) {
-                    (self.view.notice, self.notice_until) = (None, None);
-                }
+                self.end_moved_notice();
                 // After two taps that came at once, on any block, the next
                 // tap is no second tap either.
                 self.last_tap = (!burst).then_some((i, now));
             }
-            view::Hit::Sidebar(i) => self.view.select(i, size),
+            view::Hit::Sidebar(i) => {
+                self.view.select(i, size);
+                self.end_moved_notice();
+            }
             view::Hit::Nothing => {}
         }
         None
@@ -1155,11 +1156,22 @@ impl App {
 
     /// Says that a tap did nothing because the screen moved under it: a
     /// tap on Run then would act on the block selected before (spec 7.5).
+    /// Only a tap that would have selected a block gets it: in input
+    /// mode, or under a question, such a tap does nothing else anyway.
     fn moved_notice(&mut self) {
         // Another notification, such as the summary of a reload, matters
         // more.
-        if self.view.notice.is_none() {
+        let selects = self.view.mode == view::Mode::Normal && self.question.is_none();
+        if selects && self.view.notice.is_none() {
             self.notify(MOVED.into());
+        }
+    }
+
+    /// Ends `screen moved: tap again` once a tap selects a block: the
+    /// footer shows that block again.
+    fn end_moved_notice(&mut self) {
+        if self.view.notice.as_deref() == Some(MOVED) {
+            (self.view.notice, self.notice_until) = (None, None);
         }
     }
 
@@ -4390,9 +4402,16 @@ seq 100
         let mut app = touch_app(TWO_BLOCKS, tmp.path());
         // The keyboard of a phone shows, and the targets move.
         app.handle(&Event::Resize(80, 24), SIZE);
+        // A tap on Run says nothing: the selection did not change.
+        tap_at(&mut app, 0, 22);
+        assert!(!running(&app) && app.view.notice.is_none());
         tap_at(&mut app, 20, 5);
         assert_eq!(app.view.selected, Some(0));
-        assert_eq!(app.view.notice.as_deref(), Some("screen moved: tap again"));
+        assert_eq!(app.view.notice.as_deref(), Some(MOVED));
+        // A tap on the sidebar that selects a block ends the notification.
+        app.reshaped = Instant::now().checked_sub(PAUSE);
+        app.tap(view::Hit::Sidebar(1), Instant::now(), SIZE);
+        assert_eq!(app.view.notice, None);
         app.reshaped = Instant::now().checked_sub(PAUSE);
         tap_at(&mut app, 20, 5);
         assert_eq!(app.view.selected, Some(1));
