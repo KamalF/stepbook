@@ -1118,7 +1118,7 @@ impl App {
         // reload renumbers the blocks: a tap aimed at the frame before
         // would hit what the new frame put there.
         if within(self.reshaped, now, PAUSE) {
-            if matches!(hit, view::Hit::Block(_)) {
+            if matches!(hit, view::Hit::Block(_) | view::Hit::Sidebar(_)) {
                 self.moved_notice();
             }
             return None;
@@ -4407,6 +4407,10 @@ seq 100
         assert!(!running(&app) && app.view.notice.is_none());
         tap_at(&mut app, 20, 5);
         assert_eq!(app.view.selected, Some(0));
+        assert_eq!(app.view.notice.as_deref(), Some(MOVED));
+        // So does a tap on the sidebar, which selects a block too.
+        app.view.notice = None;
+        app.tap(view::Hit::Sidebar(1), Instant::now(), SIZE);
         assert_eq!(app.view.notice.as_deref(), Some(MOVED));
         // A tap on the sidebar that selects a block ends the notification.
         app.reshaped = Instant::now().checked_sub(PAUSE);
