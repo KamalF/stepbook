@@ -117,7 +117,7 @@ pub enum Hit {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LineEdit {
     pub text: String,
-    /// Whether the terminal of the run hides input: the text then shows as
+    /// Whether the echo of the run is off: the text then shows as
     /// `*`.
     pub masked: bool,
 }

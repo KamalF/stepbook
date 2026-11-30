@@ -544,7 +544,8 @@ fn read_runbook(path: &Path) -> Result<String, String> {
 /// What the event loop reacts to. The main thread owns all the state,
 /// and the other threads only send these (spec 13).
 enum Control {
-    Terminal(std::io::Result<Event>),
+    /// An event of the terminal, and when it came.
+    Terminal(std::io::Result<Event>, Instant),
     Signal(i32),
     /// A write to the log failed, as this text says.
     Log(String),
@@ -557,7 +558,11 @@ fn read_terminal(control: Sender<Control>) {
     loop {
         let event = event::read();
         let failed = event.is_err();
-        if control.send(Control::Terminal(event)).is_err() || failed {
+        if control
+            .send(Control::Terminal(event, Instant::now()))
+            .is_err()
+            || failed
+        {
             return;
         }
     }
@@ -819,14 +824,22 @@ impl App {
         self.notice_until = Some(until);
     }
 
+    /// An event that comes now, as the tests send them.
+    #[cfg(test)]
     fn handle(&mut self, event: &Event, size: Size) -> Option<Exit> {
+        self.handle_at(event, Instant::now(), size)
+    }
+
+    /// Handles `event`, which came from the terminal `at` that time. The
+    /// pauses and the timing of the taps go by that time, not by the time
+    /// that the loop takes the event: a frame can hold the loop, as when a
+    /// slow link fills the terminal (spec 7.5).
+    fn handle_at(&mut self, event: &Event, at: Instant, size: Size) -> Option<Exit> {
         if let Event::Resize(..) = event {
-            self.resized = Instant::now();
+            self.resized = at;
             self.resize(size);
         }
-        let paused = self
-            .paused_until
-            .is_some_and(|until| Instant::now() < until);
+        let paused = self.paused_until.is_some_and(|until| at < until);
         // A tap acts as a key does, and the wheel moves the selection
         // (spec 7.5).
         if self.stopping.is_some() || paused && matches!(event, Event::Key(_) | Event::Mouse(_)) {
@@ -835,7 +848,11 @@ impl App {
         // Without --touch, the terminal can still report the mouse for a
         // program before stepbook: a double click must not run a block.
         if let Event::Mouse(mouse) = event {
-            return self.view.touch.then(|| self.mouse(mouse, size)).flatten();
+            return self
+                .view
+                .touch
+                .then(|| self.mouse(mouse, at, size))
+                .flatten();
         }
         if let Some(question) = self.question.take() {
             match event {
@@ -951,14 +968,14 @@ impl App {
     /// While a question shows, the wheel does nothing: `y` shows the
     /// selected block before it runs the block of the question, so the
     /// selection must not move.
-    fn mouse(&mut self, mouse: &MouseEvent, size: Size) -> Option<Exit> {
+    fn mouse(&mut self, mouse: &MouseEvent, at: Instant, size: Size) -> Option<Exit> {
         if view::too_small(size) {
             return None;
         }
         match mouse.kind {
             MouseEventKind::Down(_) => {
-                let at = ratatui::layout::Position::new(mouse.column, mouse.row);
-                return self.tap(self.view.hit(at, size), Instant::now(), size);
+                let position = ratatui::layout::Position::new(mouse.column, mouse.row);
+                return self.tap(self.view.hit(position, size), at, size);
             }
             MouseEventKind::ScrollUp if self.question.is_none() => self.wheel(true, size),
             MouseEventKind::ScrollDown if self.question.is_none() => self.wheel(false, size),
@@ -969,7 +986,7 @@ impl App {
 
     /// A tap on a button of the bar does what its key does (spec 7.5). Quit
     /// always asks: a stray tap must not end the session.
-    fn button(&mut self, button: view::Button, size: Size) -> Option<Exit> {
+    fn button(&mut self, button: view::Button, at: Instant, size: Size) -> Option<Exit> {
         let key = match button {
             view::Button::Run | view::Button::Send => press(KeyCode::Enter),
             view::Button::Input => press(KeyCode::Char('i')),
@@ -989,7 +1006,7 @@ impl App {
                 return None;
             }
         };
-        self.handle(&key, size)
+        self.handle_at(&key, at, size)
     }
 
     /// A tap on `hit`, at `now`. While a question shows, a tap anywhere but
@@ -1023,14 +1040,16 @@ impl App {
             // question showed must not answer it.
             view::Hit::Button(view::Button::Yes) if now - self.asked < PAUSE => {}
             view::Hit::Button(_) if now - self.bar_changed < DOUBLE_TAP => {}
-            view::Hit::Button(button) => return self.button(button, size),
-            _ if self.question.is_some() => return self.handle(&press(KeyCode::Char('n')), size),
+            view::Hit::Button(button) => return self.button(button, now, size),
+            _ if self.question.is_some() => {
+                return self.handle_at(&press(KeyCode::Char('n')), now, size);
+            }
             _ if self.view.mode != view::Mode::Normal => {}
             view::Hit::Block(i) => {
                 let gap = last.filter(|&(j, _)| j == i).map(|(_, at)| now - at);
                 let double = gap.is_some_and(|gap| (TAP_GAP..DOUBLE_TAP).contains(&gap));
                 if double && self.view.selected == Some(i) {
-                    return self.handle(&press(KeyCode::Enter), size);
+                    return self.handle_at(&press(KeyCode::Enter), now, size);
                 }
                 self.view.selected = Some(i);
                 // After two taps that came at once, the next tap is no
@@ -1120,6 +1139,10 @@ impl App {
         if self.mask(self.run_of(i).is_some_and(run::Run::echo_off)) {
             return;
         }
+        // Output that waits to be read counts too (see `read`).
+        if self.hidden_line() && self.run_of(i).is_some_and(|run| !run.events.is_empty()) {
+            return self.drop_line("line dropped: the program printed after it");
+        }
         let line = self.view.line.take().unwrap_or_default();
         if let Some(run) = self.run_of(i) {
             let mut bytes = line.text.into_bytes();
@@ -1145,6 +1168,11 @@ impl App {
             self.drop_line("line dropped: the program shows input again");
         }
         ended
+    }
+
+    /// Whether the line editor holds text that its mask hides.
+    fn hidden_line(&self) -> bool {
+        (self.view.line.as_ref()).is_some_and(|line| line.masked && !line.text.is_empty())
     }
 
     /// Drops the hidden line of the editor, says why, and pauses the keys
@@ -1430,16 +1458,11 @@ impl App {
                 if let Some(id) = id {
                     self.log(log::Message::Output { id, bytes });
                 }
-                // Behind a relay such as ssh -t, the terminal stays raw with
-                // the echo off: only output tells that a remote prompt ended
-                // (spec 7.5).
-                let hidden = self
-                    .view
-                    .line
-                    .as_ref()
-                    .is_some_and(|line| !line.text.is_empty());
-                let raw = |run: &run::Run| run.echo_off() && !run.hides_input();
-                if hidden && self.view.input_block() == Some(i) && self.run_of(i).is_some_and(raw) {
+                // Output tells that the prompt of a hidden line may have
+                // ended: behind a relay such as ssh -t, the echo never comes
+                // back on, and a second prompt can hide input again before
+                // the next frame (spec 7.5).
+                if self.view.input_block() == Some(i) && self.hidden_line() {
                     self.drop_line("line dropped: the program printed after it");
                 }
             }
@@ -1789,8 +1812,8 @@ fn event_loop(
         // itself: else a block that prints without a pause would let no
         // frame end.
         let mut frame = None;
-        if let Some(event) = waiting.take() {
-            if let Some(exit) = app.handle(&event, size) {
+        if let Some((event, at)) = waiting.take() {
+            if let Some(exit) = app.handle_at(&event, at, size) {
                 return Ok(exit);
             }
             frame = Some(Instant::now());
@@ -1813,7 +1836,7 @@ fn event_loop(
                 return Err(std::io::Error::other(error));
             };
             let wait = match incoming {
-                Incoming::Control(Control::Terminal(event)) => {
+                Incoming::Control(Control::Terminal(event, at)) => {
                     let event = event?;
                     if let Event::Resize(columns, rows) = event {
                         size = Size::new(columns, rows);
@@ -1822,13 +1845,13 @@ fn event_loop(
                     // events, it waits for the frame that shows them (spec
                     // 7.1).
                     if frame.is_some() && app.acts(&event, size) {
-                        waiting = Some(event);
+                        waiting = Some((event, at));
                         break;
                     }
                     let Some(wait) = frame_wait(&event) else {
                         continue;
                     };
-                    if let Some(exit) = app.handle(&event, size) {
+                    if let Some(exit) = app.handle_at(&event, at, size) {
                         return Ok(exit);
                     }
                     wait
@@ -3890,7 +3913,7 @@ seq 100
         wheel(&mut app, MouseEventKind::ScrollDown);
         read_until(&mut app, SIZE, |app| app.view.alternate(0));
         // Nor while the line editor is open.
-        app.button(view::Button::Type, SIZE);
+        app.button(view::Button::Type, Instant::now(), SIZE);
         wheel(&mut app, MouseEventKind::ScrollDown);
         key(&mut app, KeyCode::Esc);
         wheel(&mut app, MouseEventKind::ScrollDown);
@@ -4085,7 +4108,7 @@ seq 100
         let tmp = tempfile::tempdir().unwrap();
         let mut app = touch_app("```bash\nread\nread\n```\n", tmp.path());
         // Type opens nothing out of input mode.
-        app.button(view::Button::Type, SIZE);
+        app.button(view::Button::Type, Instant::now(), SIZE);
         assert_eq!(app.view.line, None);
         // ctrl-o leaves input mode.
         open_line_editor(&mut app);
@@ -4147,7 +4170,7 @@ seq 100
         read_until(&mut app, SIZE, |app| app.view.alternate(0));
         key(&mut app, KeyCode::Char('i'));
         assert!(matches!(app.view.mode, view::Mode::Full(_)));
-        app.button(view::Button::Type, SIZE);
+        app.button(view::Button::Type, Instant::now(), SIZE);
         type_text(&mut app, "ab");
         until_mode(&mut app, Some(view::Mode::Input(0)));
         assert_eq!(app.view.line.as_ref().map(|line| &*line.text), Some("ab"));
@@ -4251,6 +4274,8 @@ seq 100
         read_until(&mut app, SIZE, |app| output(app, 0).contains("ready"));
         tap_at(&mut app, 25, 22);
         tap_at(&mut app, 79, 22);
+        // The frame after the tap on Type sets the mask.
+        app.refresh(SIZE);
         type_text(&mut app, "pw");
         read_until(&mut app, SIZE, |app| output(app, 0).contains("later"));
         assert_eq!(
@@ -4265,5 +4290,65 @@ seq 100
         type_text(&mut app, "ab");
         key(&mut app, KeyCode::Enter);
         read_until(&mut app, SIZE, |app| !running(app));
+    }
+
+    #[test]
+    fn taps_take_the_time_they_arrived_not_the_time_stepbook_handled_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = touch_app(TWO_BLOCKS, tmp.path());
+        // Two taps that arrived at once, handled apart, as after a draw
+        // that a slow link held.
+        let at = Instant::now();
+        app.handle_at(&mouse(TAP, 20, 5), at, SIZE);
+        std::thread::sleep(TAP_GAP * 2);
+        app.handle_at(&mouse(TAP, 20, 5), at, SIZE);
+        assert!(app.view.selected == Some(1) && !running(&app));
+    }
+
+    #[test]
+    fn the_line_editor_drops_a_hidden_line_on_output_of_its_program() {
+        let tmp = tempfile::tempdir().unwrap();
+        // The first prompt times out, and the second hides input at once:
+        // the echo comes back on between two frames.
+        let block = "```bash\nIFS= read -rs -t 0.5 -p 'pw1: ' a\necho\necho timeout\nIFS= read -rs -p 'pw2: ' b\necho\necho \"b=$b\"\n```\n";
+        let mut app = touch_app(block, tmp.path());
+        tap_at(&mut app, 0, 22);
+        until_hides_input(&app);
+        tap_at(&mut app, 25, 22);
+        tap_at(&mut app, 79, 22);
+        type_text(&mut app, "secret");
+        app.refresh(SIZE);
+        read_until(&mut app, SIZE, |app| output(app, 0).contains("pw2:"));
+        assert_eq!(app.view.line.as_ref().map(|line| &*line.text), Some(""));
+        // The prompt can come in two reads: the frame that shows it reads
+        // them all, before the user types.
+        read_until(&mut app, SIZE, |app| {
+            app.run_of(0).is_some_and(|run| run.events.is_empty())
+        });
+        app.paused_until = None;
+        type_text(&mut app, "x");
+        key(&mut app, KeyCode::Enter);
+        read_until(&mut app, SIZE, |app| !running(app));
+        assert!(output(&app, 0).ends_with("b=x"), "{}", output(&app, 0));
+    }
+
+    #[test]
+    fn enter_drops_a_hidden_line_while_output_of_its_program_waits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let block = "```bash\n(sleep 0.3; echo later) &\nIFS= read -rs pw\necho \"got $pw\"\n```\n";
+        let mut app = touch_app(block, tmp.path());
+        tap_at(&mut app, 0, 22);
+        until_hides_input(&app);
+        tap_at(&mut app, 25, 22);
+        tap_at(&mut app, 79, 22);
+        type_text(&mut app, "secret");
+        app.refresh(SIZE);
+        // The output waits in the channel of the run, not read yet.
+        std::thread::sleep(Duration::from_millis(600));
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(app.view.line.as_ref().map(|line| &*line.text), Some(""));
+        app.ran[&0].run.as_ref().unwrap().write(b"x\n");
+        read_until(&mut app, SIZE, |app| !running(app));
+        assert!(output(&app, 0).ends_with("got x"), "{}", output(&app, 0));
     }
 }
