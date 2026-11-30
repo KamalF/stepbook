@@ -594,6 +594,9 @@ struct App {
     /// When the last question showed: a tap on Yes in its first second does
     /// nothing (spec 7.5).
     asked: Instant,
+    /// When the screen last changed its size: a tap in the next second
+    /// does nothing (spec 7.5).
+    resized: Instant,
     notice_until: Option<Instant>,
     /// Until when keys do nothing: see `PAUSE`.
     paused_until: Option<Instant>,
@@ -689,6 +692,7 @@ impl App {
             ticks,
             question: None,
             asked: Instant::now(),
+            resized: Instant::now() - PAUSE,
             notice_until: None,
             paused_until: None,
             stopping: None,
@@ -768,6 +772,11 @@ impl App {
         }
     }
 
+    /// The run of block `i`, while it runs.
+    fn run_of(&self, i: usize) -> Option<&run::Run> {
+        self.ran.get(&i)?.run.as_ref()
+    }
+
     fn runs(&self) -> impl Iterator<Item = (usize, &run::Run)> {
         (self.ran.iter()).filter_map(|(&i, ran)| Some((i, ran.run.as_ref()?)))
     }
@@ -808,6 +817,7 @@ impl App {
 
     fn handle(&mut self, event: &Event, size: Size) -> Option<Exit> {
         if let Event::Resize(..) = event {
+            self.resized = Instant::now();
             self.resize(size);
         }
         let paused = self
@@ -986,6 +996,11 @@ impl App {
     /// selects its block, as j and k do.
     fn tap(&mut self, hit: view::Hit, now: Instant, size: Size) -> Option<Exit> {
         let last = self.last_tap.take();
+        // The keyboard of a phone resizes the terminal as it shows: a tap
+        // aimed at the frame before would hit what the new frame put there.
+        if now - self.resized < PAUSE {
+            return None;
+        }
         match hit {
             // A tap that the user aimed at another button before the
             // question showed must not answer it.
@@ -994,13 +1009,16 @@ impl App {
             _ if self.question.is_some() => return self.handle(&press(KeyCode::Char('n')), size),
             _ if self.view.mode != view::Mode::Normal => {}
             view::Hit::Block(i) => {
-                let gap = |at| (TAP_GAP..DOUBLE_TAP).contains(&(now - at));
-                let double = last.is_some_and(|(j, at)| j == i && gap(at));
+                let gap = last.filter(|&(j, _)| j == i).map(|(_, at)| now - at);
+                let double = gap.is_some_and(|gap| (TAP_GAP..DOUBLE_TAP).contains(&gap));
                 if double && self.view.selected == Some(i) {
                     return self.handle(&press(KeyCode::Enter), size);
                 }
                 self.view.selected = Some(i);
-                self.last_tap = Some((i, now));
+                // After two taps that came at once, the next tap is no
+                // second tap either.
+                let burst = gap.is_some_and(|gap| gap < TAP_GAP);
+                self.last_tap = (!burst).then_some((i, now));
             }
             view::Hit::Sidebar(i) => self.view.select(i, size),
             view::Hit::Nothing => {}
@@ -1034,19 +1052,16 @@ impl App {
     /// A key or a paste in the line editor of block `i` (spec 7.5). The line
     /// reaches the program only on Enter, in one write.
     fn edit(&mut self, i: usize, event: &Event) {
-        let run = self.ran.get(&i).and_then(|ran| ran.run.as_ref());
-        let (Some(run), Some(line)) = (run, &mut self.view.line) else {
+        if matches!(event, Event::Key(key) if key.kind != KeyEventKind::Release && key.code == KeyCode::Enter)
+        {
+            return self.send_line(i);
+        }
+        let Some(line) = &mut self.view.line else {
             return;
         };
         let room = |text: &String, more: usize| text.len() + more <= MAX_LINE;
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
-                KeyCode::Enter => {
-                    let mut bytes = std::mem::take(&mut line.text).into_bytes();
-                    bytes.push(b'\r');
-                    run.write(&bytes);
-                    self.view.line = None;
-                }
                 KeyCode::Esc => self.view.line = None,
                 KeyCode::Backspace => {
                     line.text.pop();
@@ -1067,19 +1082,53 @@ impl App {
             // and the mask can hide it.
             Event::Paste(text) => {
                 let text = text.trim_end_matches(['\r', '\n']);
-                if text.chars().any(char::is_control) {
-                    self.notify("not pasted: the line editor takes one line".into());
+                let why = if text.chars().any(char::is_control) {
+                    "not pasted: the line editor takes no line break or control character"
+                } else if !room(&line.text, text.len()) {
+                    "not pasted: the line editor takes at most 4,095 bytes"
+                } else {
+                    line.text.push_str(text);
                     return;
-                }
-                for c in text.chars() {
-                    if !room(&line.text, c.len_utf8()) {
-                        break;
-                    }
-                    line.text.push(c);
-                }
+                };
+                self.notify(why.into());
             }
             _ => {}
         }
+    }
+
+    /// Sends the line of the editor and a carriage return to the program of
+    /// block `i`, in one write, unless the echo came back on (see `mask`).
+    fn send_line(&mut self, i: usize) {
+        if self.mask(self.run_of(i).is_some_and(run::Run::echo_off)) {
+            return;
+        }
+        let line = self.view.line.take().unwrap_or_default();
+        if let Some(run) = self.run_of(i) {
+            let mut bytes = line.text.into_bytes();
+            bytes.push(b'\r');
+            run.write(&bytes);
+        }
+    }
+
+    /// Masks the line editor while the echo of its program is off, and
+    /// returns whether it dropped the line. If the echo came back on while
+    /// the line holds text typed under the mask, as when a prompt times
+    /// out, the next program would get the password, and the footer would
+    /// show it. The keys and the taps then pause, as when stepbook stops
+    /// sending the keys on its own (spec 7.2): a Send meant for the
+    /// password would send an empty line to the next program.
+    fn mask(&mut self, echo_off: bool) -> bool {
+        let Some(line) = &mut self.view.line else {
+            return false;
+        };
+        let ended = line.masked && !echo_off && !line.text.is_empty();
+        line.masked = echo_off;
+        if ended {
+            line.text.clear();
+            self.notify("line dropped: the program shows input again".into());
+            self.paused_until = Some(Instant::now() + PAUSE);
+        }
+        ended
     }
 
     /// Sends a key or a paste to the run of block `i`, in input mode or in
@@ -1541,18 +1590,8 @@ impl App {
         // start while the user types. In raw mode too: ssh -t keeps the
         // terminal raw in front of a remote password prompt (spec 7.5).
         let run = (self.view.input_block()).and_then(|i| self.ran.get(&i)?.run.as_ref());
-        if let (Some(run), Some(line)) = (run, &mut self.view.line) {
-            let off = run.echo_off();
-            // The prompt that hid the line ended, as on a timeout: the next
-            // program would get the password, and the footer would show it.
-            let ended = line.masked && !off && !line.text.is_empty();
-            if ended {
-                line.text.clear();
-            }
-            line.masked = off;
-            if ended {
-                self.notify("line dropped: the program shows input again".into());
-            }
+        if let Some(echo_off) = run.map(run::Run::echo_off) {
+            self.mask(echo_off);
         }
         // The blocks whose terminal the reader held: their rows wait for a
         // later frame, as do those that the full-screen view hides.
@@ -3674,10 +3713,12 @@ read
         // Taps on two blocks.
         app.tap(view::Hit::Block(0), t + DOUBLE_TAP + ms(100), SIZE);
         app.tap(view::Hit::Block(1), t + DOUBLE_TAP + ms(200), SIZE);
-        // Two taps that the network delivered at once.
+        // Two taps that the network delivered at once, then a third tap:
+        // none of them is a second tap.
         app.tap(view::Hit::Block(1), t + DOUBLE_TAP + ms(210), SIZE);
-        assert!(!running(&app));
         app.tap(view::Hit::Block(1), t + DOUBLE_TAP + ms(300), SIZE);
+        assert!(!running(&app));
+        app.tap(view::Hit::Block(1), t + DOUBLE_TAP + ms(400), SIZE);
         assert!(app.view.running(1) && !app.view.running(0));
         read_until(&mut app, SIZE, |app| !running(app));
     }
@@ -3979,9 +4020,11 @@ seq 100
         let mut app = touch_app("```bash\nread\n```\n", tmp.path());
         open_line_editor(&mut app);
         app.handle(&Event::Paste("a".repeat(MAX_LINE - 1)), SIZE);
+        // A paste that does not fit adds nothing, and says why.
+        app.handle(&Event::Paste("cd".into()), SIZE);
+        assert!(app.view.notice.is_some());
         // A character of 2 bytes no longer fits, one of 1 byte does.
         type_text(&mut app, "éb");
-        app.handle(&Event::Paste("cd".into()), SIZE);
         let text = &app.view.line.as_ref().unwrap().text;
         assert_eq!((text.len(), text.ends_with("ab")), (MAX_LINE, true));
         key(&mut app, KeyCode::Esc);
@@ -4081,9 +4124,53 @@ seq 100
         read_until(&mut app, SIZE, |app| output(app, 0).contains("timeout"));
         assert_eq!(app.view.line, Some(view::LineEdit::default()));
         assert!(app.view.notice.is_some());
+        // The keys and the taps pause, as when stepbook stops sending the
+        // keys on its own: a Send meant for the password would send an
+        // empty line to the next program.
+        key(&mut app, KeyCode::Enter);
+        assert!(app.paused_until.is_some());
+        app.paused_until = None;
         type_text(&mut app, "x");
         key(&mut app, KeyCode::Enter);
         read_until(&mut app, SIZE, |app| !running(app));
         assert!(output(&app, 0).ends_with("next=x"), "{}", output(&app, 0));
+    }
+
+    #[test]
+    fn enter_drops_a_hidden_line_if_the_echo_is_back_on_before_the_next_frame() {
+        let tmp = tempfile::tempdir().unwrap();
+        let block =
+            "```bash\nIFS= read -rs -t 0.5 pw\nIFS= read -r next\necho \"next=$next\"\n```\n";
+        let mut app = touch_app(block, tmp.path());
+        tap_at(&mut app, 0, 22);
+        until_hides_input(&app);
+        tap_at(&mut app, 25, 22);
+        tap_at(&mut app, 79, 22);
+        type_text(&mut app, "secret");
+        app.refresh(SIZE);
+        // The prompt times out, with no output: no frame comes.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.ran[&0].run.as_ref().unwrap().echo_off() {
+            assert!(Instant::now() < deadline, "no timeout");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(app.view.line, Some(view::LineEdit::default()));
+        app.ran[&0].run.as_ref().unwrap().write(b"x\n");
+        read_until(&mut app, SIZE, |app| !running(app));
+        assert_eq!(output(&app, 0), "x\nnext=x");
+    }
+
+    #[test]
+    fn taps_do_nothing_for_a_second_after_a_resize() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = touch_app(TWO_BLOCKS, tmp.path());
+        // The keyboard of a phone shows, and the targets move.
+        app.handle(&Event::Resize(80, 24), SIZE);
+        tap_at(&mut app, 20, 5);
+        assert_eq!(app.view.selected, Some(0));
+        app.resized = Instant::now() - PAUSE;
+        tap_at(&mut app, 20, 5);
+        assert_eq!(app.view.selected, Some(1));
     }
 }
