@@ -764,6 +764,14 @@ impl View {
         ]
     }
 
+    /// The buttons of the bar, whether they apply or not.
+    pub fn bar(&self) -> Vec<Button> {
+        self.buttons()
+            .into_iter()
+            .map(|(button, _)| button)
+            .collect()
+    }
+
     /// The area of each button in `bar`, with a column between two
     /// buttons: the buttons share the width.
     fn button_areas(bar: Rect, buttons: usize) -> Vec<Rect> {

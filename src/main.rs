@@ -597,6 +597,9 @@ struct App {
     /// When the screen last changed its size: a tap in the next second
     /// does nothing (spec 7.5).
     resized: Instant,
+    /// When a tap last changed the buttons of the bar: a tap on the bar
+    /// soon after does nothing (spec 7.5).
+    bar_changed: Instant,
     notice_until: Option<Instant>,
     /// Until when keys do nothing: see `PAUSE`.
     paused_until: Option<Instant>,
@@ -693,6 +696,7 @@ impl App {
             question: None,
             asked: Instant::now(),
             resized: Instant::now() - PAUSE,
+            bar_changed: Instant::now() - PAUSE,
             notice_until: None,
             paused_until: None,
             stopping: None,
@@ -823,8 +827,9 @@ impl App {
         let paused = self
             .paused_until
             .is_some_and(|until| Instant::now() < until);
-        // A tap acts as a key does (spec 7.5).
-        if self.stopping.is_some() || paused && (matches!(event, Event::Key(_)) || is_tap(event)) {
+        // A tap acts as a key does, and the wheel moves the selection
+        // (spec 7.5).
+        if self.stopping.is_some() || paused && matches!(event, Event::Key(_) | Event::Mouse(_)) {
             return None;
         }
         // Without --touch, the terminal can still report the mouse for a
@@ -995,6 +1000,18 @@ impl App {
     /// stay under the finger for the second one. A tap on the sidebar
     /// selects its block, as j and k do.
     fn tap(&mut self, hit: view::Hit, now: Instant, size: Size) -> Option<Exit> {
+        let bar = self.view.bar();
+        let exit = self.tap_on(hit, now, size);
+        if self.view.bar() != bar {
+            self.bar_changed = now;
+        }
+        exit
+    }
+
+    /// See `tap`. A tap on the bar soon after a tap that changed its
+    /// buttons does nothing: the second tap of a double tap would land on
+    /// another button, such as Run in the place of No.
+    fn tap_on(&mut self, hit: view::Hit, now: Instant, size: Size) -> Option<Exit> {
         let last = self.last_tap.take();
         // The keyboard of a phone resizes the terminal as it shows: a tap
         // aimed at the frame before would hit what the new frame put there.
@@ -1005,6 +1022,7 @@ impl App {
             // A tap that the user aimed at another button before the
             // question showed must not answer it.
             view::Hit::Button(view::Button::Yes) if now - self.asked < PAUSE => {}
+            view::Hit::Button(_) if now - self.bar_changed < DOUBLE_TAP => {}
             view::Hit::Button(button) => return self.button(button, size),
             _ if self.question.is_some() => return self.handle(&press(KeyCode::Char('n')), size),
             _ if self.view.mode != view::Mode::Normal => {}
@@ -1124,11 +1142,19 @@ impl App {
         let ended = line.masked && !echo_off && !line.text.is_empty();
         line.masked = echo_off;
         if ended {
-            line.text.clear();
-            self.notify("line dropped: the program shows input again".into());
-            self.paused_until = Some(Instant::now() + PAUSE);
+            self.drop_line("line dropped: the program shows input again");
         }
         ended
+    }
+
+    /// Drops the hidden line of the editor, says why, and pauses the keys
+    /// and the taps (see `mask`).
+    fn drop_line(&mut self, why: &str) {
+        if let Some(line) = &mut self.view.line {
+            line.text.clear();
+        }
+        self.notify(why.into());
+        self.paused_until = Some(Instant::now() + PAUSE);
     }
 
     /// Sends a key or a paste to the run of block `i`, in input mode or in
@@ -1403,6 +1429,18 @@ impl App {
             run::Event::Output(bytes) => {
                 if let Some(id) = id {
                     self.log(log::Message::Output { id, bytes });
+                }
+                // Behind a relay such as ssh -t, the terminal stays raw with
+                // the echo off: only output tells that a remote prompt ended
+                // (spec 7.5).
+                let hidden = self
+                    .view
+                    .line
+                    .as_ref()
+                    .is_some_and(|line| !line.text.is_empty());
+                let raw = |run: &run::Run| run.echo_off() && !run.hides_input();
+                if hidden && self.view.input_block() == Some(i) && self.run_of(i).is_some_and(raw) {
+                    self.drop_line("line dropped: the program printed after it");
                 }
             }
             run::Event::Exit(status) => {
@@ -3773,12 +3811,18 @@ read
     #[test]
     fn taps_act_on_the_screen_as_drawn_and_pause_as_keys_do() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut app = touch_app(TWO_BLOCKS, tmp.path());
+        let steps = "Step.\n\n".repeat(30);
+        let mut app = touch_app(
+            &format!("```bash\ntrue\n```\n\n{steps}```bash\ntrue\n```\n"),
+            tmp.path(),
+        );
         assert!(app.acts(&mouse(TAP, 20, 5), SIZE));
         assert!(!app.acts(&mouse(MouseEventKind::ScrollDown, 20, 5), SIZE));
+        // The wheel pauses too: it moves the selection.
         app.paused_until = Some(Instant::now() + PAUSE);
-        app.handle(&mouse(TAP, 20, 5), SIZE);
-        assert_eq!(app.view.selected, Some(0));
+        app.handle(&mouse(TAP, 20, 1), SIZE);
+        app.handle(&mouse(MouseEventKind::ScrollDown, 20, 5), SIZE);
+        assert_eq!((app.view.selected, app.view.scroll), (Some(0), 0));
     }
 
     #[test]
@@ -3857,6 +3901,8 @@ seq 100
         until_full_rows(&mut app, |lines| lines.len() > 100);
         let text = markup(&full(&app).rows.lines);
         assert!(text.starts_with("ready\n''\n$'\\E[B\\E[A'\n1\n"), "{text}");
+        // Long after the end of the run, as the wheel pauses just after it.
+        app.paused_until = None;
         for kind in [MouseEventKind::ScrollUp; 3] {
             wheel(&mut app, kind);
         }
@@ -3872,7 +3918,9 @@ seq 100
         app
     }
 
+    /// A tap long after the last change of the bar.
     fn tap_at(app: &mut App, column: u16, row: u16) -> Option<Exit> {
+        app.bar_changed = Instant::now() - DOUBLE_TAP;
         app.handle(&mouse(TAP, column, row), SIZE)
     }
 
@@ -4172,5 +4220,50 @@ seq 100
         app.resized = Instant::now() - PAUSE;
         tap_at(&mut app, 20, 5);
         assert_eq!(app.view.selected, Some(1));
+    }
+
+    #[test]
+    fn a_tap_on_the_bar_does_nothing_just_after_a_tap_that_changed_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = touch_app(TWO_BLOCKS, tmp.path());
+        let bar = view::Hit::Button;
+        let t = Instant::now();
+        // Quit asks; a double tap on the No in the place of Run must not
+        // run the selected block.
+        app.tap(bar(view::Button::Quit), t, SIZE);
+        let t = t + PAUSE;
+        app.tap(bar(view::Button::No), t, SIZE);
+        app.tap(bar(view::Button::Run), t + Duration::from_millis(150), SIZE);
+        assert!(!running(&app));
+        app.tap(bar(view::Button::Run), t + DOUBLE_TAP, SIZE);
+        assert!(running(&app));
+        read_until(&mut app, SIZE, |app| !running(app));
+    }
+
+    #[test]
+    fn the_line_editor_drops_a_hidden_line_on_output_in_raw_mode() {
+        let tmp = tempfile::tempdir().unwrap();
+        // As behind ssh -t: the terminal stays raw, and only output tells
+        // that a remote prompt ended.
+        let block = "```bash\nstty raw -echo\necho ready\nsleep 0.5\necho later\nhead -c 2 >/dev/null\nstty sane\n```\n";
+        let mut app = touch_app(block, tmp.path());
+        tap_at(&mut app, 0, 22);
+        read_until(&mut app, SIZE, |app| output(app, 0).contains("ready"));
+        tap_at(&mut app, 25, 22);
+        tap_at(&mut app, 79, 22);
+        type_text(&mut app, "pw");
+        read_until(&mut app, SIZE, |app| output(app, 0).contains("later"));
+        assert_eq!(
+            app.view.line,
+            Some(view::LineEdit {
+                text: String::new(),
+                masked: true
+            })
+        );
+        assert!(app.view.notice.is_some() && app.paused_until.is_some());
+        app.paused_until = None;
+        type_text(&mut app, "ab");
+        key(&mut app, KeyCode::Enter);
+        read_until(&mut app, SIZE, |app| !running(app));
     }
 }
