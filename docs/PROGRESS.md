@@ -604,6 +604,21 @@ The plan, on the branch `touch`:
 
 Claude's choices, which Kamal can still change: no Reload button, since the watcher reloads the file on its own, and `ctrl-r` stays; the first tap does not scroll, so that the second tap of a double tap lands on the same block; the wheel scrolls by one row, and the selection follows only when its block leaves the view.
 
+The 4 commits are done. Two more choices of Claude came with the code: while a question shows, a tap anywhere but on `Yes` answers no, and the wheel does nothing, since `y` shows the selected block before it runs the block of the question; in the full-screen view of a program on the alternate screen, a turn of the wheel sends `↑` or `↓`, as a terminal does without mouse reporting.
+
+The check in tmux on 2026-11-30, at 50 by 20, with the mouse sequences of the SGR encoding sent as keys: tmux shows the modes 1000 and 1006 on, and no reports of motion. A double tap on a block ran it, and a second tap after 0.6 s did not. A password block showed `waits for input, press i`; `Input`, `Type` and the keys `abc` showed `TYPE  > ***`, and `Send` gave `got 3 chars`. A tap on `Quit` during the pause of the keys after the run did nothing. `Quit` then `Yes` quit, and tmux showed the mouse modes off. 27 turns of the wheel scrolled to the end of a longer runbook, and the selection followed to the last block.
+
+### Kamal's manual checklist of touch mode
+
+On the phone, in Termux, over SSH, with `stepbook --touch <runbook>`:
+
+1. A tap selects a block, a double tap runs it, and a swipe scrolls the view.
+2. The buttons are easy to hit at the font size of Termux.
+3. How does the keyboard show while stepbook takes the mouse? Termux may show it on a tap only without mouse reporting: if so, the drawer of Termux (a swipe from the left edge) has a button for it.
+4. `Input`, `Type`, a line typed with the keyboard of the phone, then `Send`, at a `read -p` prompt and at a password prompt.
+5. Does a long press still select text in Termux while stepbook takes the mouse?
+6. After `Quit` and `Yes`, a tap in the shell no longer sends mouse sequences.
+
 ## Next
 
 v1 is done. What comes next is Kamal's choice: the ideas of spec 17, the follow-ups of milestone 5 (two of them are choices for Kamal), and the open points below.
