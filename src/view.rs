@@ -293,8 +293,10 @@ impl View {
     /// position: that of the program, if any, came before.
     fn draw_bottom(&self, frame: &mut Frame) {
         let (_, footer, bar) = self.split(frame.area());
-        let line = match (&self.question, &self.line) {
-            (None, Some(edit)) => {
+        // A notification shows in every mode (spec 6.1), over the editor
+        // too.
+        let line = match (&self.question, &self.notice, &self.line) {
+            (None, None, Some(edit)) => {
                 let line = line_footer(edit, footer.width);
                 let x = text_width(&line.spans) as u16;
                 frame.set_cursor_position((footer.x + x, footer.y));
@@ -3459,6 +3461,21 @@ ls
         assert_eq!(tail(3), "…cd");
         assert_eq!(tail(1), "…");
         assert_eq!(tail(0), "");
+    }
+
+    #[test]
+    fn a_notification_shows_over_the_line_editor() {
+        let mut view = view("```bash [name:check]\nls\n```\n");
+        view.touch = true;
+        view.set_status(0, Status::Running(Duration::from_secs(1)));
+        view.mode = Mode::Input(0);
+        view.line = Some(LineEdit::default());
+        view.notice = Some("cannot write the log".into());
+        let screen = screen_with_footer(&view, 40, 9);
+        assert_eq!(
+            screen.lines().nth(5),
+            Some("«r: INPUT »  «yellow:cannot write the log»")
+        );
     }
 
     #[test]

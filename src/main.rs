@@ -331,8 +331,11 @@ fn set_up_terminal(workspace: &Path, touch: bool) -> std::io::Result<DefaultTerm
             DisableLineWrap,
             EnableBracketedPaste
         )?;
-        if touch {
-            stdout.write_all(MOUSE_ON)?;
+        // Without --touch, a program before stepbook can have left the
+        // reports on: they would take the selection of the terminal.
+        match touch {
+            true => stdout.write_all(MOUSE_ON)?,
+            false => execute!(stdout, DisableMouseCapture)?,
         }
         Terminal::new(CrosstermBackend::new(stdout))
     };
@@ -588,6 +591,9 @@ struct App {
     ticks: Receiver<Instant>,
     /// The question in the footer, which the next key answers.
     question: Option<Question>,
+    /// When the last question showed: a tap on Yes in its first second does
+    /// nothing (spec 7.5).
+    asked: Instant,
     notice_until: Option<Instant>,
     /// Until when keys do nothing: see `PAUSE`.
     paused_until: Option<Instant>,
@@ -677,6 +683,7 @@ impl App {
             changed: BTreeSet::new(),
             ticks,
             question: None,
+            asked: Instant::now(),
             notice_until: None,
             paused_until: None,
             stopping: None,
@@ -805,8 +812,10 @@ impl App {
         if self.stopping.is_some() || paused && (matches!(event, Event::Key(_)) || is_tap(event)) {
             return None;
         }
+        // Without --touch, the terminal can still report the mouse for a
+        // program before stepbook: a double click must not run a block.
         if let Event::Mouse(mouse) = event {
-            return self.mouse(mouse, size);
+            return self.view.touch.then(|| self.mouse(mouse, size)).flatten();
         }
         if let Some(question) = self.question.take() {
             match event {
@@ -964,7 +973,8 @@ impl App {
     }
 
     /// A tap on `hit`, at `now`. While a question shows, a tap anywhere but
-    /// on a button answers no. In the document view, a tap on a block
+    /// on a button answers no, and a tap on Yes in the first second of the
+    /// question does nothing. In the document view, a tap on a block
     /// selects it, and a second tap on it within `DOUBLE_TAP` acts as
     /// Enter. The view does not scroll on the first tap: the block must
     /// stay under the finger for the second one. A tap on the sidebar
@@ -972,6 +982,9 @@ impl App {
     fn tap(&mut self, hit: view::Hit, now: Instant, size: Size) -> Option<Exit> {
         let last = self.last_tap.take();
         match hit {
+            // Yes takes the place of Run: the next taps of a double tap on
+            // Run must not run the block again.
+            view::Hit::Button(view::Button::Yes) if now - self.asked < PAUSE => {}
             view::Hit::Button(button) => return self.button(button, size),
             _ if self.question.is_some() => return self.handle(&press(KeyCode::Char('n')), size),
             _ if self.view.mode != view::Mode::Normal => {}
@@ -1002,8 +1015,10 @@ impl App {
             view::Mode::Full(full) => {
                 let i = full.block;
                 match (self.view.running(i), self.view.alternate(i)) {
-                    (true, true) => self.send(i, &key),
-                    (true, false) => {}
+                    // Nothing reaches the program while the line editor is
+                    // open.
+                    (true, true) if self.view.line.is_none() => self.send(i, &key),
+                    (true, _) => {}
                     (false, _) => self.browse(&key, size),
                 }
             }
@@ -1208,6 +1223,7 @@ impl App {
 
     /// Asks `question` in the footer (spec 7.4).
     fn ask(&mut self, question: Question) {
+        self.asked = Instant::now();
         self.view.question = Some(self.question_text(&question));
         self.question = Some(question);
     }
@@ -1508,11 +1524,12 @@ impl App {
         if std::mem::take(&mut self.reapply) && self.apply(size).1 {
             self.notify("keys off for 1 s: the selection moved".into());
         }
-        // The line editor hides its line while the program hides input,
-        // which can start while the user types (spec 7.5).
+        // The line editor hides its line while the echo is off, which can
+        // start while the user types. In raw mode too: ssh -t keeps the
+        // terminal raw in front of a remote password prompt (spec 7.5).
         let run = (self.view.input_block()).and_then(|i| self.ran.get(&i)?.run.as_ref());
         if let (Some(run), Some(line)) = (run, &mut self.view.line) {
-            line.masked = run.hides_input();
+            line.masked = run.echo_off();
         }
         // The blocks whose terminal the reader held: their rows wait for a
         // later frame, as do those that the full-screen view hides.
@@ -1578,9 +1595,14 @@ impl App {
                 let Some(back) = full.back else {
                     return;
                 };
+                // The keys still go to the program: the line editor stays.
+                let line = self.view.line.take();
                 self.leave(size);
                 match back == view::Back::Input && running {
-                    true => self.enter_input(i, size),
+                    true => {
+                        self.enter_input(i, size);
+                        self.view.line = line;
+                    }
                     false => self.pause(i),
                 }
             }
@@ -3619,7 +3641,7 @@ read
     #[test]
     fn a_tap_selects_a_block_and_a_second_tap_on_it_soon_after_runs_it() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut app = app(TWO_BLOCKS, tmp.path());
+        let mut app = touch_app(TWO_BLOCKS, tmp.path());
         let ms = Duration::from_millis;
         let t = Instant::now();
         app.tap(view::Hit::Block(1), t, SIZE);
@@ -3638,7 +3660,7 @@ read
     #[test]
     fn a_tap_reaches_the_block_under_it_on_the_screen() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut app = app(TWO_BLOCKS, tmp.path());
+        let mut app = touch_app(TWO_BLOCKS, tmp.path());
         // Under the top border of the view, row 5 of the screen shows
         // `echo b`.
         assert_eq!(app.handle(&mouse(TAP, 20, 5), SIZE), None);
@@ -3657,10 +3679,20 @@ read
     }
 
     #[test]
+    fn without_touch_mode_the_mouse_does_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(TWO_BLOCKS, tmp.path());
+        app.handle(&mouse(TAP, 20, 5), SIZE);
+        app.handle(&mouse(TAP, 20, 5), SIZE);
+        app.handle(&mouse(MouseEventKind::ScrollDown, 20, 5), SIZE);
+        assert!(app.view.selected == Some(0) && !running(&app));
+    }
+
+    #[test]
     fn a_tap_on_the_sidebar_selects_its_block_and_shows_it() {
         let tmp = tempfile::tempdir().unwrap();
         let steps = "Step.\n\n".repeat(30);
-        let mut app = app(
+        let mut app = touch_app(
             &format!("```bash\ntrue\n```\n\n{steps}```bash\ntrue\n```\n"),
             tmp.path(),
         );
@@ -3674,7 +3706,7 @@ read
     #[test]
     fn taps_act_on_the_screen_as_drawn_and_pause_as_keys_do() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut app = app(TWO_BLOCKS, tmp.path());
+        let mut app = touch_app(TWO_BLOCKS, tmp.path());
         assert!(app.acts(&mouse(TAP, 20, 5), SIZE));
         assert!(!app.acts(&mouse(MouseEventKind::ScrollDown, 20, 5), SIZE));
         app.paused_until = Some(Instant::now() + PAUSE);
@@ -3686,7 +3718,7 @@ read
     fn while_a_question_shows_a_tap_answers_no_and_the_wheel_does_nothing() {
         let tmp = tempfile::tempdir().unwrap();
         let steps = "Step.\n\n".repeat(30);
-        let mut app = app(
+        let mut app = touch_app(
             &format!("```bash\ntrue\n```\n\n{steps}```bash\ntrue\n```\n"),
             tmp.path(),
         );
@@ -3704,7 +3736,7 @@ read
     fn in_input_mode_a_tap_on_a_block_does_nothing_and_the_wheel_keeps_the_selection() {
         let tmp = tempfile::tempdir().unwrap();
         let steps = "Step.\n\n".repeat(30);
-        let mut app = app(
+        let mut app = touch_app(
             &format!("```bash\nread\n```\n\n{steps}```bash\ntrue\n```\n"),
             tmp.path(),
         );
@@ -3738,7 +3770,7 @@ printf '%q\n' \"$k\"
 seq 100
 ```
 ";
-        let mut app = app(block, tmp.path());
+        let mut app = touch_app(block, tmp.path());
         let wheel = |app: &mut App, kind| app.handle(&mouse(kind, 20, 5), SIZE);
         enter(&mut app, SIZE);
         read_until(&mut app, SIZE, |app| output(app, 0).contains("ready"));
@@ -3746,6 +3778,10 @@ seq 100
         key(&mut app, KeyCode::Char('o'));
         wheel(&mut app, MouseEventKind::ScrollDown);
         read_until(&mut app, SIZE, |app| app.view.alternate(0));
+        // Nor while the line editor is open.
+        app.button(view::Button::Type, SIZE);
+        wheel(&mut app, MouseEventKind::ScrollDown);
+        key(&mut app, KeyCode::Esc);
         wheel(&mut app, MouseEventKind::ScrollDown);
         wheel(&mut app, MouseEventKind::ScrollUp);
         read_until(&mut app, SIZE, |app| !running(app));
@@ -3805,23 +3841,27 @@ seq 100
         let mut app = touch_app("```bash\ntrue\n```\n", tmp.path());
         assert_eq!(tap_at(&mut app, 79, 22), None);
         assert_eq!(app.view.question.as_deref(), Some("Quit?"));
+        app.asked = Instant::now() - PAUSE;
         assert_eq!(tap_at(&mut app, 0, 22), Some(Exit::Quit));
     }
 
     #[test]
-    fn yes_answers_a_question_and_a_tap_elsewhere_says_no() {
+    fn a_tap_on_yes_answers_a_question_only_after_its_first_second() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut app = touch_app("```bash\ntrue\n```\n", tmp.path());
-        enter(&mut app, SIZE);
+        let mut app = touch_app("```bash\necho ran >> count\n```\n", tmp.path());
+        // Run three times in a row: Yes takes the place of Run, and the
+        // third tap must not run the block again.
+        tap_at(&mut app, 0, 22);
         read_until(&mut app, SIZE, |app| !running(app));
-        enter(&mut app, SIZE);
-        // The footer is no button.
-        tap_at(&mut app, 0, 20);
-        assert!(app.question.is_none() && !running(&app));
-        enter(&mut app, SIZE);
+        tap_at(&mut app, 0, 22);
+        tap_at(&mut app, 0, 22);
+        assert_eq!(app.question, Some(Question::Rerun(0)));
+        app.asked = Instant::now() - PAUSE;
         tap_at(&mut app, 0, 22);
         assert!(app.question.is_none() && running(&app));
         read_until(&mut app, SIZE, |app| !running(app));
+        let count = std::fs::read_to_string(tmp.path().join("count")).unwrap();
+        assert_eq!(count, "ran\nran\n");
     }
 
     /// Waits until the terminal of the run of block 0 hides input.
@@ -3883,26 +3923,20 @@ seq 100
     }
 
     #[test]
-    fn the_line_editor_hides_the_line_while_the_program_hides_input() {
+    fn the_line_editor_hides_the_line_while_the_echo_is_off_in_raw_mode_too() {
         let tmp = tempfile::tempdir().unwrap();
-        let block = "```bash\nIFS= read -rs pw\necho \"got $pw\"\n```\n";
+        // As ssh -t does, in front of a remote password prompt.
+        let block = "```bash\nstty raw -echo\necho ready\nhead -c 2 >/dev/null\nstty sane\n```\n";
         let mut app = touch_app(block, tmp.path());
         tap_at(&mut app, 0, 22);
-        until_hides_input(&app);
+        read_until(&mut app, SIZE, |app| output(app, 0).contains("ready"));
         tap_at(&mut app, 25, 22);
         tap_at(&mut app, 79, 22);
-        type_text(&mut app, "s3");
+        type_text(&mut app, "pw");
         app.refresh(SIZE);
-        assert_eq!(
-            app.view.line,
-            Some(view::LineEdit {
-                text: "s3".into(),
-                masked: true
-            })
-        );
+        assert_eq!(app.view.line.as_ref().map(|line| line.masked), Some(true));
         key(&mut app, KeyCode::Enter);
         read_until(&mut app, SIZE, |app| !running(app));
-        assert_eq!(output(&app, 0), "got s3");
     }
 
     #[test]
@@ -3977,5 +4011,23 @@ seq 100
         assert_eq!(wait(MouseEventKind::Up(MouseButton::Left)), None);
         assert_eq!(wait(MouseEventKind::Moved), None);
         assert_eq!(frame_wait(&press(KeyCode::Enter)), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn the_line_editor_stays_open_when_a_full_screen_program_goes_back_to_input_mode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let block = "```bash\nprintf '\\e[?1049h'\nsleep 0.3\nprintf '\\e[?1049l'\nIFS= read -r x\necho \"got $x\"\n```\n";
+        let mut app = touch_app(block, tmp.path());
+        tap_at(&mut app, 0, 22);
+        read_until(&mut app, SIZE, |app| app.view.alternate(0));
+        key(&mut app, KeyCode::Char('i'));
+        assert!(matches!(app.view.mode, view::Mode::Full(_)));
+        app.button(view::Button::Type, SIZE);
+        type_text(&mut app, "ab");
+        until_mode(&mut app, Some(view::Mode::Input(0)));
+        assert_eq!(app.view.line.as_ref().map(|line| &*line.text), Some("ab"));
+        key(&mut app, KeyCode::Enter);
+        read_until(&mut app, SIZE, |app| !running(app));
+        assert!(output(&app, 0).ends_with("got ab"));
     }
 }

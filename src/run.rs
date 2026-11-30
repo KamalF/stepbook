@@ -594,6 +594,12 @@ impl Run {
         })
     }
 
+    /// Whether the terminal of the run has the echo off, in raw mode too.
+    pub fn echo_off(&self) -> bool {
+        rustix::termios::tcgetattr(&self.master)
+            .is_ok_and(|termios| !termios.local_modes.contains(LocalModes::ECHO))
+    }
+
     /// Sets the size of the PTY. The kernel sends SIGWINCH to the program.
     pub fn resize(&self, columns: u16, rows: u16) -> std::io::Result<()> {
         rustix::termios::tcsetwinsize(&self.master, winsize(columns, rows))?;

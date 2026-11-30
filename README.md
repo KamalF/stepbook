@@ -156,7 +156,7 @@ ssh -t myhost stepbook --touch runbook.md
   `Output` and `Quit`. `Quit` always asks.
 - In input mode, `Back` leaves, and `Type` opens a line editor in the footer.
   Nothing reaches the program until `Send`, which sends the whole line. While
-  the program hides input, as at a password prompt, the line shows as `*`.
+  the echo is off, as at a password prompt, the line shows as `*`.
 
 In touch mode, stepbook takes the mouse: your terminal sends it the taps. To
 select text, use the way around mouse reporting that your terminal gives,

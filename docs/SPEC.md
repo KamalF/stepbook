@@ -187,7 +187,7 @@ The terminal handles text selection, copy and paste. They work on every display 
 
 Without `--touch`, stepbook never interferes with the mouse, so that this keeps working:
 
-- It never turns on mouse reporting in the outer terminal. Touch mode (7.5) does: the terminal then sends the clicks and the drags to stepbook, and a selection needs the way around mouse reporting that the terminal gives, such as shift and drag in many desktop terminals.
+- It never turns on mouse reporting in the outer terminal. At its start, it turns the reports off, which a program before it can have left on, and it ignores the reports that still come: a double click must not run a block. Touch mode (7.5) turns them on: the terminal then sends the clicks and the drags to stepbook, and a selection needs the way around mouse reporting that the terminal gives, such as shift and drag in many desktop terminals.
 - It never writes a program's raw output to the outer terminal. Programs are drawn through the vt100 screen, so a program cannot turn mouse reporting on either.
 
 - A selection in the document view also contains the sidebar and the gutter. To copy output without them, open the full-screen view (`o`) and select there. That view shows only the block's terminal.
@@ -263,6 +263,7 @@ A question shows in the footer, in place of the keys, so that it hides no part o
 - A tap acts on the screen as drawn, as `Enter` does (7.1). While the keys do nothing (7.2, 10), taps do nothing either. On a screen too small for the view, a tap does nothing.
 - In input mode, a tap on a block does nothing: the keys go to the program of the selected block.
 - While a question shows, a tap answers no, and the wheel does nothing: `y` shows the selected block before it runs the block of the question (7.4), so the selection must not move.
+- A tap on `Yes` in the first second of a question does nothing: `Yes` takes the place of `Run` (see the buttons below), and the next taps of a double tap on `Run` would run the block again.
 - In the document view, a turn of the wheel scrolls by one row. Termux sends a turn for each row that the finger moves. If the view no longer shows the info line or the code of the selected block, the selection moves to the first block whose info line is in view, else to the first block in view. In input mode, the selection stays: it is the block that takes the keys.
 - In the full-screen view after the run, a turn of the wheel scrolls the output by one line. While a running program is on the alternate screen, a turn sends `↑` or `↓` to it, as a terminal does without mouse reporting, so that less and htop scroll. On the main screen, a turn does nothing.
 
@@ -284,9 +285,10 @@ Under the footer, a bar of boxed buttons, 3 rows tall, takes the width of the sc
 
 - A printable key adds its character, `Backspace` deletes the last character, and `ctrl-u` deletes the line. A paste adds its text without its control characters. Other keys do nothing. The line holds at most 4,095 bytes: the line mode of the kernel keeps no more.
 - `Enter` sends the line and a carriage return to the program in one write, and closes the editor. `Esc` closes it and drops the line. `ctrl-o` also leaves input mode, and a key or a paste on a screen too small for the view leaves it too (7.2).
-- While the terminal of the run hides input (6.2), each character of the line shows as `*`, so that a password does not show. stepbook checks the terminal before each frame.
+- While the terminal of the run has the echo off, each character of the line shows as `*`, so that a password does not show. This includes raw mode, unlike the wait for input (6.2): `ssh -t` keeps the terminal raw in front of a remote password prompt. A line for vim or for a shell behind `ssh -t` then shows as `*` too. stepbook checks the terminal before each frame.
+- While the editor is open, a turn of the wheel sends nothing to the program. A notification takes the footer while it shows, as in every mode (6.1), and the keys still edit the line.
 - If the line is too long for the footer, the footer shows its end, after a `…`. The footer escapes the line as other text (6.5). The cursor shows at the end of the line.
-- The editor closes when the keys no longer go to the program, as at the end of the run.
+- The editor closes when the keys no longer go to the program, as at the end of the run. It stays open when a full-screen program leaves the alternate screen back to input mode.
 
 ## 8. Running blocks
 
@@ -718,3 +720,5 @@ This spec is the source of truth. A change of decision updates it in the same co
 | In touch mode, the first tap does not scroll, and a turn of the wheel scrolls by one row; the selection follows only when its block leaves the view (7.5): the second tap of a double tap must land on the same block, and a selection that moved at each row would be hard to follow | 2026-11-30 |
 | In touch mode, a bar of boxed buttons, 3 rows tall, comes under the footer, at Kamal's choice: a row of the terminal is about 3 mm tall on a phone. A button keeps its place within a mode, and shows dim when it does not apply: a bar that changed its buttons with the state of the block would move them under the finger. The `Quit` button always asks (7.5) | 2026-11-30 |
 | In touch mode, a line editor in the footer sends a whole line to the program at once (7.5), at Kamal's choice: the keyboard of a phone can send a word in parts, and the user can fix the line before it goes. The line shows as `*` while the run hides input | 2026-11-30 |
+| In touch mode, the line editor shows its line as `*` whenever the echo of the run is off, raw mode included (7.5), at Kamal's choice: behind `ssh -t`, a remote password showed in clear. A line for vim or for a shell behind `ssh -t` then shows as `*` too. The review loop found it | 2026-11-30 |
+| In touch mode, a tap on `Yes` in the first second of a question does nothing (7.5): `Yes` takes the place of `Run`, and three taps on `Run` ran the block twice. Without `--touch`, stepbook turns the mouse reports off at its start and ignores those that come (6.4): a terminal left with the reports on by an earlier program ran a block on a double click. The review loop found both | 2026-11-30 |
