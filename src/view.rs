@@ -3342,6 +3342,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn ranges_of_rows_overlap_when_they_share_a_row() {
+        assert!(!overlaps(&(14..17), &(8..14)));
+        assert!(!overlaps(&(5..8), &(8..14)));
+        assert!(overlaps(&(13..15), &(8..14)));
+        assert!(overlaps(&(7..9), &(8..14)));
+    }
+
+    #[test]
+    fn the_first_block_in_view_is_the_first_whose_info_line_is_in_it() {
+        let view = steps();
+        let (shown, _, _) = view.shown(super::screen(SMALL));
+        // Block 0 starts on row 5, block 1 on row 14.
+        assert_eq!(shown.first_in_view(&(5..30)), Some(0));
+        assert_eq!(shown.first_in_view(&(6..30)), Some(1));
+        assert_eq!(shown.first_in_view(&(6..10)), Some(0));
+        assert_eq!(shown.first_in_view(&(8..14)), None);
+    }
+
+    #[test]
     fn a_tap_hits_the_block_of_its_row() {
         let mut view = view(BLOCKS);
         let size = Size::new(80, 16);

@@ -610,6 +610,26 @@ The check in tmux on 2026-11-30, at 50 by 20, with the mouse sequences of the SG
 
 `cargo mutants` on the diff of the branch: 178 mutants, 148 caught, 18 unviable, 12 missed. The misses got tests, or an exclusion with its reason in `.cargo/mutants.toml`: three mutants give the same behavior. A second run on the functions of the misses: 61 mutants, 58 caught, 2 unviable, and 1 more equivalent mutant, now excluded.
 
+### Review loop
+
+`/simplify` ran first, with 4 cleanup agents (977618e). Then 13 rounds, each with a code reviewer and a security reviewer, from 2026-11-30. Accepted blockers and should-fix per round: 5, 3, 3, 3, 3, 3, 2, 1, 1, 3, 1, 1, 0. After round 10, Kamal ruled that an edge case that hardly ever happens is no should-fix: a defect that needs an unlikely coincidence is a nit. Kamal paused the loop during round 13, and it resumed the same day.
+
+What the rounds changed, in short:
+
+- Questions: under a question, `No` takes the places of `Run` and `Quit`, with `Yes` between them, and a tap on `Yes` in the first second does nothing: three taps on `Run` ran a block twice.
+- Taps: a tap waits for its frame and goes by the time that it came from the terminal. Guards drop a tap on the bar in the 400 ms after a tap or a swipe that changed the screen, any tap in the second after the first frame, a resize or a reload, a tap on a row whose block changed in the second before, and the second tap of a burst of taps less than 50 ms apart. A dropped tap that would have selected a block says `screen moved: tap again`. The guards and the pauses start when the frame that shows their cause leaves stepbook: on a slow link, the user acts on the frame before.
+- The default mode: stepbook turns off at its start the mouse reports that an earlier program left on, and ignores the mouse. A pause of the keys covers the keys that came during it, even when a held frame makes stepbook take them later.
+- The line editor, at Kamal's choices: it masks the line whenever the echo is off, raw mode included, for a password behind `ssh -t`; it drops a hidden line when the echo comes back on, on output of its program, or on Enter while output waits, then takes nothing until `Cancel`. A paste of several lines, with a control character, or past 4,095 bytes adds nothing.
+- After the loop converged, one nit of round 13 got its fix: the full-screen view made every row of the document count as moved (2f8e87d).
+
+Rejected: an automated test that the mouse reports go on only with `--touch` (spec 14.2: the check in tmux covers the code that touches the terminal). Follow-ups: Termux may not open its keyboard on a tap while stepbook takes the mouse (check 3 below); a paste from the keyboard of the phone may come as keys with `\r` between the lines; `Send` always adds a carriage return, which stays queued at a one-key prompt. Nits deferred: a double tap on a button by habit puts another button under the second tap, which runs nothing; a scrolled sidebar jumps under the finger; the guard of the bar drops a fast tap on `Run` with no notice; a tap that the row guard drops under another notification leaves no sign; if the run ends while the user writes a line, only the pause of 1 s guards the document from the rest of the line; stepbook quits on the press of a tap, so its release can reach the shell (check 6 below).
+
+The full suite, on 16 threads, made `the_output_of_a_process_substitution_ends_before_the_run` fail in each run once the tests of touch mode came, while `main` passed under the same load: its bound became 1 s, the whole wait of the wrapper (dcb398c). It still fails now and then on a loaded host, and passes alone.
+
+The log of the loop is `~/.cache/stepbook-review/touch-review-loop-log.md`.
+
+`cargo mutants` after the loop, on the diff of the branch: 281 mutants, 239 caught, 33 unviable, 9 missed. The misses were bounds and directions that no test checked, and each got a test. A second run on the functions of the misses: 90 mutants, 84 caught, 6 unviable, 0 missed.
+
 ### Kamal's manual checklist of touch mode
 
 On the phone, in Termux, over SSH, with `stepbook --touch <runbook>`:
@@ -620,6 +640,7 @@ On the phone, in Termux, over SSH, with `stepbook --touch <runbook>`:
 4. `Input`, `Type`, a line typed with the keyboard of the phone, then `Send`, at a `read -p` prompt and at a password prompt.
 5. Does a long press still select text in Termux while stepbook takes the mouse?
 6. After `Quit` and `Yes`, a tap in the shell no longer sends mouse sequences, and the prompt shows no stray `0;2;7m`: stepbook quits on the press of a tap, and the release could reach the shell.
+7. Show or hide the keyboard, or turn the phone, then tap a block within a second: the footer says `screen moved: tap again`, and the next tap selects the block. The guards of the taps do not get in the way of a normal pace.
 
 ## Next
 

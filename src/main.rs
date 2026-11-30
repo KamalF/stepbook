@@ -4001,8 +4001,11 @@ read
         enter(&mut app, SIZE);
         read_until(&mut app, SIZE, |app| !running(app));
         enter(&mut app, SIZE);
+        app.view.scroll = 1;
         app.handle(&mouse(MouseEventKind::ScrollDown, 20, 5), SIZE);
-        assert_eq!(app.view.scroll, 0);
+        app.handle(&mouse(MouseEventKind::ScrollUp, 20, 5), SIZE);
+        assert_eq!(app.view.scroll, 1);
+        app.view.scroll = 0;
         assert_eq!(app.question, Some(Question::Rerun(0)));
         app.handle(&mouse(TAP, 20, 1), SIZE);
         assert!(app.question.is_none() && !running(&app));
@@ -4022,6 +4025,8 @@ read
         app.tap(view::Hit::Block(1), now, SIZE);
         app.tap(view::Hit::Block(1), now, SIZE);
         app.handle(&mouse(MouseEventKind::ScrollDown, 20, 5), SIZE);
+        app.handle(&mouse(MouseEventKind::ScrollDown, 20, 5), SIZE);
+        app.handle(&mouse(MouseEventKind::ScrollUp, 20, 5), SIZE);
         assert_eq!(app.view.scroll, 1);
         assert_eq!(
             (app.view.selected, &app.view.mode),
@@ -4568,6 +4573,9 @@ seq 100
         read_until(&mut app, SIZE, |app| !running(app));
         let ended = Instant::now() - Duration::from_secs(2);
         app.ran.get_mut(&0).unwrap().ended = Some(ended);
+        // A second after the end, it is no longer just after.
+        app.handle_at(&press(KeyCode::Char('i')), ended + PAUSE, SIZE);
+        assert!(app.paused_until.is_none());
         app.handle_at(
             &press(KeyCode::Char('i')),
             ended + Duration::from_millis(300),
@@ -4816,5 +4824,64 @@ seq 100
             (app.view.selected, app.view.notice.as_deref()),
             (Some(1), None)
         );
+    }
+
+    #[test]
+    fn a_tap_50_ms_after_another_is_a_second_tap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = touch_app(TWO_BLOCKS, tmp.path());
+        let t = Instant::now();
+        app.tap(view::Hit::Block(1), t, SIZE);
+        app.tap(view::Hit::Block(1), t + TAP_GAP, SIZE);
+        assert!(running(&app));
+        read_until(&mut app, SIZE, |app| !running(app));
+    }
+
+    #[test]
+    fn a_turn_of_the_wheel_that_keeps_the_selection_leaves_the_bar_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let steps = "Step.\n\n".repeat(30);
+        let t = Instant::now();
+        let mut app = seen_app(&format!("```bash\ntrue\n```\n\n{steps}"), tmp.path(), t);
+        app.handle_at(&mouse(MouseEventKind::ScrollDown, 20, 5), t, SIZE);
+        app.handle_at(&mouse(MouseEventKind::ScrollUp, 20, 5), t, SIZE);
+        assert_eq!((app.view.selected, app.view.scroll), (Some(0), 0));
+        app.shown(t);
+        app.tap(
+            view::Hit::Button(view::Button::Run),
+            t + Duration::from_millis(50),
+            SIZE,
+        );
+        assert!(running(&app));
+        read_until(&mut app, SIZE, |app| !running(app));
+    }
+
+    #[test]
+    fn a_paste_that_would_pass_the_bytes_of_a_line_adds_nothing_even_to_a_short_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = touch_app("```bash\nread\n```\n", tmp.path());
+        open_line_editor(&mut app);
+        type_text(&mut app, "a");
+        app.handle(&Event::Paste("b".repeat(MAX_LINE)), SIZE);
+        assert_eq!(app.view.line.as_ref().map(|line| &*line.text), Some("a"));
+        key(&mut app, KeyCode::Esc);
+        app.ran[&0].run.as_ref().unwrap().write(b"\n");
+        read_until(&mut app, SIZE, |app| !running(app));
+    }
+
+    #[test]
+    fn a_key_release_reaches_no_program() {
+        let tmp = tempfile::tempdir().unwrap();
+        let block = "```bash\necho ready\nIFS= read -rsn1 k\nprintf '%q\\n' \"$k\"\n```\n";
+        let mut app = app(block, tmp.path());
+        enter(&mut app, SIZE);
+        read_until(&mut app, SIZE, |app| output(app, 0).contains("ready"));
+        key(&mut app, KeyCode::Char('i'));
+        let mut release = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+        release.kind = KeyEventKind::Release;
+        app.handle(&Event::Key(release), SIZE);
+        key(&mut app, KeyCode::Char('y'));
+        read_until(&mut app, SIZE, |app| !running(app));
+        assert_eq!(output(&app, 0), "ready\ny");
     }
 }
