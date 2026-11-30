@@ -3755,24 +3755,38 @@ read
     fn in_the_full_screen_view_the_wheel_scrolls_the_output_or_sends_arrows_to_a_full_screen_program()
      {
         let tmp = tempfile::tempdir().unwrap();
-        let block = "```bash\nprintf '\\e[?1049h'\nIFS= read -rsn3 k\nprintf '\\e[?1049l'\nprintf '%q\\n' \"$k\"\nseq 100\n```\n";
+        let block = "```bash
+echo ready
+IFS= read -rs -t 0.3 k
+printf '%q\n' \"$k\"
+printf '\\e[?1049h'
+IFS= read -rsn6 k
+printf '\\e[?1049l'
+printf '%q\n' \"$k\"
+seq 100
+```
+";
         let mut app = app(block, tmp.path());
+        let wheel = |app: &mut App, kind| app.handle(&mouse(kind, 20, 5), SIZE);
         enter(&mut app, SIZE);
+        read_until(&mut app, SIZE, |app| output(app, 0).contains("ready"));
+        // On the main screen, the wheel sends nothing.
+        key(&mut app, KeyCode::Char('o'));
+        wheel(&mut app, MouseEventKind::ScrollDown);
         read_until(&mut app, SIZE, |app| app.view.alternate(0));
-        key(&mut app, KeyCode::Char('o'));
-        app.handle(&mouse(MouseEventKind::ScrollDown, 20, 5), SIZE);
+        wheel(&mut app, MouseEventKind::ScrollDown);
+        wheel(&mut app, MouseEventKind::ScrollUp);
         read_until(&mut app, SIZE, |app| !running(app));
-        // The view closed with the alternate screen. Long after the end of
-        // the run, as the keys pause just after it.
-        app.ran.get_mut(&0).unwrap().ended = Some(Instant::now() - Duration::from_secs(5));
-        app.paused_until = None;
-        key(&mut app, KeyCode::Char('o'));
+        // The view opened on the main screen, so it stays open after the
+        // run, on the output.
         until_full_rows(&mut app, |lines| lines.len() > 100);
-        assert!(markup(&full(&app).rows.lines).starts_with("$'\\E[B'\n1\n"));
-        app.handle(&mouse(MouseEventKind::ScrollUp, 20, 5), SIZE);
-        app.handle(&mouse(MouseEventKind::ScrollUp, 20, 5), SIZE);
-        app.handle(&mouse(MouseEventKind::ScrollDown, 20, 5), SIZE);
-        assert_eq!(full(&app).scroll, 1);
+        let text = markup(&full(&app).rows.lines);
+        assert!(text.starts_with("ready\n''\n$'\\E[B\\E[A'\n1\n"), "{text}");
+        for kind in [MouseEventKind::ScrollUp; 3] {
+            wheel(&mut app, kind);
+        }
+        wheel(&mut app, MouseEventKind::ScrollDown);
+        assert_eq!(full(&app).scroll, 2);
     }
 
     /// An app in touch mode. At 80 by 24, the button bar takes the rows 21
@@ -3864,7 +3878,12 @@ read
         tap_at(&mut app, 79, 22);
         type_text(&mut app, "ab");
         key(&mut app, KeyCode::Backspace);
-        type_text(&mut app, "c d");
+        // A key release adds nothing.
+        let mut release = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE);
+        release.kind = KeyEventKind::Release;
+        app.handle(&Event::Key(release), SIZE);
+        type_text(&mut app, "u d");
+        assert_eq!(app.view.line.as_ref().unwrap().text, "au d");
         app.handle(&ctrl('u'), SIZE);
         type_text(&mut app, "é");
         // A paste loses its control characters, and a key with ctrl or
@@ -3950,5 +3969,25 @@ read
         app.ran[&0].run.as_ref().unwrap().write(b"\n\n");
         read_until(&mut app, SIZE, |app| !running(app));
         assert_eq!(app.view.line, None);
+    }
+
+    #[test]
+    fn the_line_editor_hides_the_line_once_the_program_hides_input() {
+        let tmp = tempfile::tempdir().unwrap();
+        let block = "```bash\nsleep 0.3\nIFS= read -rs pw\necho \"got $pw\"\n```\n";
+        let mut app = touch_app(block, tmp.path());
+        open_line_editor(&mut app);
+        assert_eq!(app.view.line.as_ref().map(|line| line.masked), Some(false));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !app.ran[&0].run.as_ref().unwrap().hides_input() {
+            assert!(Instant::now() < deadline, "no prompt");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        app.tick();
+        assert_eq!(app.view.line.as_ref().map(|line| line.masked), Some(true));
+        type_text(&mut app, "pw");
+        key(&mut app, KeyCode::Enter);
+        read_until(&mut app, SIZE, |app| !running(app));
+        assert_eq!(output(&app, 0), "got pw");
     }
 }

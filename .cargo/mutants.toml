@@ -91,6 +91,12 @@ exclude_re = [
     "replace \\| with \\^ in Shared::resize",
     # Two instants are never equal: <= gives the same wait as <.
     "replace < with <= in end_sessions",
+    # Two instants are never equal: <= gives the same pause as <.
+    "main.rs:\\d+:\\d+: replace < with <= in App::handle$",
+    # A turn of the wheel scrolls by 1 or -1 row, never 0.
+    "replace < with <= in App::wheel",
+    # Ctrl and alt are distinct bits: ^ gives the same value as |.
+    "replace \\| with \\^ in App::edit",
     # With as many rows as asked, the scrollback adds none.
     "term.rs:\\d+:\\d+: replace < with <= in last_rows$",
 ]

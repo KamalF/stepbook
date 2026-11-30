@@ -738,7 +738,7 @@ impl View {
     /// The buttons of the bar, and whether each one applies now. A button
     /// keeps its place within a mode: one that does not apply shows dim,
     /// and does what its key does (spec 7.5).
-    pub fn buttons(&self) -> Vec<(Button, bool)> {
+    fn buttons(&self) -> Vec<(Button, bool)> {
         if self.question.is_some() {
             return vec![(Button::Yes, true), (Button::No, true)];
         }
@@ -1412,19 +1412,15 @@ fn table(aligns: &[Alignment], rows: &[Vec<Cell>], width: usize) -> Vec<Line<'st
 /// fits, with a column left for the cursor (spec 7.5).
 fn line_footer(line: &LineEdit, width: u16) -> Line<'static> {
     let reversed = Style::new().add_modifier(Modifier::REVERSED);
-    let (mode, prompt) = (" TYPE ", "> ");
+    let (mode, prompt) = (" TYPE ", "  > ");
     let text = match line.masked {
         true => vec![Span::raw("*".repeat(line.text.chars().count()))],
         false => escaped(&line.text, Style::new()),
     };
     // The mode and the prompt are ASCII: one column per byte.
-    let room = usize::from(width).saturating_sub(mode.len() + 2 + prompt.len() + 1);
+    let room = usize::from(width).saturating_sub(mode.len() + prompt.len() + 1);
     let spans = [
-        vec![
-            Span::styled(mode, reversed),
-            Span::raw("  "),
-            Span::raw(prompt),
-        ],
+        vec![Span::styled(mode, reversed), Span::raw(prompt)],
         tail(&text, room),
     ];
     Line::from(spans.concat())
@@ -3455,6 +3451,15 @@ ls
         // The editor shows only while the keys go to the program.
         view.mode = Mode::Normal;
         assert_snapshot!(footer(&view), @"«r: NORMAL »  check");
+    }
+
+    #[test]
+    fn tail_keeps_the_end_of_the_text_that_fits_after_an_ellipsis() {
+        let tail = |width| markup(&[Line::from(tail(&[Span::raw("abcd")], width))]);
+        assert_eq!(tail(4), "abcd");
+        assert_eq!(tail(3), "…cd");
+        assert_eq!(tail(1), "…");
+        assert_eq!(tail(0), "");
     }
 
     #[test]

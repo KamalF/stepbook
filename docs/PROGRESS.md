@@ -608,6 +608,8 @@ The 4 commits are done. Two more choices of Claude came with the code: while a q
 
 The check in tmux on 2026-11-30, at 50 by 20, with the mouse sequences of the SGR encoding sent as keys: tmux shows the modes 1000 and 1006 on, and no reports of motion. A double tap on a block ran it, and a second tap after 0.6 s did not. A password block showed `waits for input, press i`; `Input`, `Type` and the keys `abc` showed `TYPE  > ***`, and `Send` gave `got 3 chars`. A tap on `Quit` during the pause of the keys after the run did nothing. `Quit` then `Yes` quit, and tmux showed the mouse modes off. 27 turns of the wheel scrolled to the end of a longer runbook, and the selection followed to the last block.
 
+`cargo mutants` on the diff of the branch: 178 mutants, 148 caught, 18 unviable, 12 missed. The misses got tests, or an exclusion with its reason in `.cargo/mutants.toml`: three mutants give the same behavior. A second run on the functions of the misses: 61 mutants, 58 caught, 2 unviable, and 1 more equivalent mutant, now excluded.
+
 ### Kamal's manual checklist of touch mode
 
 On the phone, in Termux, over SSH, with `stepbook --touch <runbook>`:
