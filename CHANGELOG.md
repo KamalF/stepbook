@@ -10,6 +10,11 @@
 - In touch mode, a bar of buttons under the footer: Run, Input, Output and Quit in the document view, Back and Type in input mode, Yes and No under a question.
 - In touch mode, a line editor in the footer, which sends a whole line to the program at once. While the echo is off, the line shows as `*`.
 
+### Fixed
+
+- Without `--touch`, stepbook turns off at its start the mouse reports that an earlier program left on, so that the selection of the terminal works again.
+- A key that comes while the keys do nothing, such as just after the end of a run in input mode, still does nothing when a frame held on a slow link makes stepbook take it later.
+
 ## 0.2.0 - 2026-11-19
 
 ### Added

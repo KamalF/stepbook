@@ -345,8 +345,8 @@ fn set_up_terminal(workspace: &Path, touch: bool) -> std::io::Result<DefaultTerm
 /// Turns on the reports of the presses and releases of the mouse buttons,
 /// with the wheel (mode 1000), in the SGR encoding (mode 1006). Not the
 /// reports of motion (modes 1002 and 1003), which crossterm's
-/// EnableMouseCapture turns on too: each move of the mouse would draw a
-/// frame.
+/// EnableMouseCapture turns on too: a finger has no pointer to move, and
+/// each move of a mouse would wake stepbook for nothing.
 const MOUSE_ON: &[u8] = b"\x1b[?1000h\x1b[?1006h";
 
 /// The input of the terminal, where crossterm reads the keys: stdin if it
@@ -681,6 +681,9 @@ enum Incoming {
     Tick,
     Run(usize, run::Event),
 }
+
+/// The notification of a tap that a guard dropped (spec 7.5).
+const MOVED: &str = "screen moved: tap again";
 
 /// The most bytes of the line editor (spec 7.5): the line mode of the
 /// kernel keeps at most 4,095 bytes of a line, and the footer measures the
@@ -1038,7 +1041,9 @@ impl App {
                 let moved = row.is_some_and(|(_, changed)| within(*changed, at, PAUSE));
                 let hit = match self.view.hit(position, size) {
                     view::Hit::Block(_) if moved => {
-                        self.moved_notice();
+                        if self.view.mode == view::Mode::Normal && self.question.is_none() {
+                            self.moved_notice();
+                        }
                         view::Hit::Nothing
                     }
                     hit => hit,
@@ -1085,17 +1090,24 @@ impl App {
     /// stay under the finger for the second one. A tap on the sidebar
     /// selects its block, as j and k do.
     fn tap(&mut self, hit: view::Hit, now: Instant, size: Size) -> Option<Exit> {
-        let bar = self.view.bar();
+        let before = self.screen();
         let exit = self.tap_on(hit, now, size);
-        if self.view.bar() != bar {
+        if self.screen() != before {
             self.bar_changed = None;
         }
         exit
     }
 
-    /// See `tap`. A tap on the bar soon after a tap that changed its
-    /// buttons does nothing: the second tap of a double tap would land on
-    /// another button, such as Run in the place of No.
+    /// What a tap can change that a second tap on the bar would then act
+    /// on: the buttons, the scroll, the selection.
+    fn screen(&self) -> (Vec<view::Button>, usize, Option<usize>) {
+        (self.view.bar(), self.view.scroll, self.view.selected)
+    }
+
+    /// See `tap`. A tap on the bar soon after a tap that changed the
+    /// screen does nothing: the second tap of a double tap would land on
+    /// another button, such as Run in the place of No, or act on code that
+    /// the first tap only scrolled into view.
     fn tap_on(&mut self, hit: view::Hit, now: Instant, size: Size) -> Option<Exit> {
         let last = self.last_tap.take();
         let since = |at: Instant| now.saturating_duration_since(at);
@@ -1127,6 +1139,10 @@ impl App {
                     return self.handle_at(&press(KeyCode::Enter), now, size);
                 }
                 self.view.selected = Some(i);
+                // The footer shows the selected block again.
+                if self.view.notice.as_deref() == Some(MOVED) {
+                    (self.view.notice, self.notice_until) = (None, None);
+                }
                 // After two taps that came at once, on any block, the next
                 // tap is no second tap either.
                 self.last_tap = (!burst).then_some((i, now));
@@ -1140,7 +1156,11 @@ impl App {
     /// Says that a tap did nothing because the screen moved under it: a
     /// tap on Run then would act on the block selected before (spec 7.5).
     fn moved_notice(&mut self) {
-        self.notify("screen moved: tap again".into());
+        // Another notification, such as the summary of a reload, matters
+        // more.
+        if self.view.notice.is_none() {
+            self.notify(MOVED.into());
+        }
     }
 
     /// A turn of the wheel, `up` or down (spec 7.5). In the full-screen
@@ -1148,10 +1168,16 @@ impl App {
     /// terminal does without mouse reports: less and htop scroll.
     fn wheel(&mut self, up: bool, size: Size) {
         self.last_tap = None;
+        let selected = self.view.selected;
         let key = press(if up { KeyCode::Up } else { KeyCode::Down });
         match &self.view.mode {
             view::Mode::Normal | view::Mode::Input(_) => {
                 self.view.scroll_rows(if up { -1 } else { 1 }, size);
+                // A fling goes on after the finger lifts: Run must not act
+                // on a selection that the user did not see (spec 7.5).
+                if self.view.selected != selected {
+                    self.bar_changed = None;
+                }
             }
             view::Mode::Full(full) => {
                 let i = full.block;
@@ -4281,7 +4307,7 @@ seq 100
     }
 
     #[test]
-    fn the_line_editor_drops_a_hidden_line_once_the_echo_is_back_on() {
+    fn the_line_editor_drops_a_hidden_line_when_its_prompt_times_out() {
         let tmp = tempfile::tempdir().unwrap();
         let block = "```bash\nIFS= read -rs -t 0.5 pw\necho timeout\nIFS= read -r next\necho \"next=$next\"\n```\n";
         let mut app = touch_app(block, tmp.path());
@@ -4658,6 +4684,83 @@ seq 100
         app.tap(
             view::Hit::Button(view::Button::Run),
             t + Duration::from_millis(100),
+            SIZE,
+        );
+        assert!(!running(&app));
+    }
+
+    /// An app in touch mode whose first frame left `t` - 1 s: every row
+    /// of the screen is as the user saw it.
+    fn seen_app(markdown: &str, tmp: &Path, t: Instant) -> App {
+        let mut app = touch_app(markdown, tmp);
+        (app.reshaped, app.bar_changed) = (None, None);
+        app.drawn(SIZE);
+        app.shown(t - PAUSE);
+        app
+    }
+
+    #[test]
+    fn screen_moved_shows_only_where_the_tap_would_have_acted_and_ends_with_the_next_tap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let t = Instant::now();
+        let mut app = seen_app(TWO_BLOCKS, tmp.path(), t);
+        let ms = Duration::from_millis;
+        let moved = |app: &mut App, at| {
+            app.rows[5].1 = Some(at);
+            app.handle_at(&mouse(TAP, 20, 5), at + ms(100), SIZE);
+            app.view.notice.clone()
+        };
+        // In input mode, a tap on a block does nothing anyway.
+        app.view.mode = view::Mode::Input(0);
+        assert_eq!(moved(&mut app, t), None);
+        app.view.mode = view::Mode::Normal;
+        // It leaves another notification, such as the summary of a reload.
+        app.notify("reloaded: 1 changed".into());
+        assert_eq!(moved(&mut app, t).as_deref(), Some("reloaded: 1 changed"));
+        app.view.notice = None;
+        assert_eq!(moved(&mut app, t).as_deref(), Some(MOVED));
+        // The tap that the guard takes ends it: the footer shows the
+        // selected block again.
+        app.handle_at(&mouse(TAP, 20, 5), t + PAUSE, SIZE);
+        assert_eq!(
+            (app.view.selected, app.view.notice.as_deref()),
+            (Some(1), None)
+        );
+    }
+
+    #[test]
+    fn a_tap_on_run_that_only_scrolls_guards_the_bar_as_a_change_of_the_bar_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let steps = "Step.\n\n".repeat(30);
+        let t = Instant::now();
+        let mut app = seen_app(&format!("{steps}```bash\ntrue\n```\n"), tmp.path(), t);
+        let run = view::Hit::Button(view::Button::Run);
+        let ms = Duration::from_millis;
+        app.tap(run, t, SIZE);
+        assert!(!running(&app) && app.view.scroll > 0);
+        app.shown(t);
+        app.tap(run, t + ms(150), SIZE);
+        assert!(!running(&app));
+        app.tap(run, t + ms(500), SIZE);
+        assert!(running(&app));
+        read_until(&mut app, SIZE, |app| !running(app));
+    }
+
+    #[test]
+    fn a_turn_of_the_wheel_that_moves_the_selection_guards_the_bar() {
+        let tmp = tempfile::tempdir().unwrap();
+        let steps = "Step.\n\n".repeat(30);
+        let t = Instant::now();
+        let text = format!("```bash\ntrue\n```\n\n{steps}```bash\ntrue\n```\n");
+        let mut app = seen_app(&text, tmp.path(), t);
+        for _ in 0..100 {
+            app.handle_at(&mouse(MouseEventKind::ScrollDown, 20, 5), t, SIZE);
+        }
+        assert_eq!(app.view.selected, Some(1));
+        app.shown(t);
+        app.tap(
+            view::Hit::Button(view::Button::Run),
+            t + Duration::from_millis(50),
             SIZE,
         );
         assert!(!running(&app));
