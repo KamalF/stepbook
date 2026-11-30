@@ -92,7 +92,7 @@ exclude_re = [
     # Two instants are never equal: <= gives the same wait as <.
     "replace < with <= in end_sessions",
     # Two instants are never equal: <= gives the same pause as <.
-    "main.rs:\\d+:\\d+: replace < with <= in App::handle$",
+    "main.rs:\\d+:\\d+: replace < with <= in App::handle_at$",
     # Ctrl and alt are distinct bits: ^ gives the same value as |.
     "replace \\| with \\^ in App::edit",
     # With as many rows as asked, the scrollback adds none.

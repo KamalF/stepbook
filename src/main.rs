@@ -596,15 +596,19 @@ struct App {
     ticks: Receiver<Instant>,
     /// The question in the footer, which the next key answers.
     question: Option<Question>,
-    /// When the last question showed: a tap on Yes in its first second does
-    /// nothing (spec 7.5).
-    asked: Instant,
-    /// When the screen last changed its size: a tap in the next second
-    /// does nothing (spec 7.5).
-    resized: Instant,
-    /// When a tap last changed the buttons of the bar: a tap on the bar
-    /// soon after does nothing (spec 7.5).
-    bar_changed: Instant,
+    /// When the frame of the last question left stepbook, or none until
+    /// it does: a tap on Yes in its first second does nothing (spec 7.5).
+    asked: Option<Instant>,
+    /// When the frame after the last resize left stepbook, or none until
+    /// it does: a tap in the next second does nothing (spec 7.5).
+    resized: Option<Instant>,
+    /// When the frame after the last tap that changed the buttons of the
+    /// bar left stepbook, or none until it does: a tap on the bar soon
+    /// after does nothing (spec 7.5).
+    bar_changed: Option<Instant>,
+    /// A pause of the keys started, and lasts until 1 s after the frame
+    /// that shows it leaves stepbook.
+    pause_pending: bool,
     notice_until: Option<Instant>,
     /// Until when keys do nothing: see `PAUSE`.
     paused_until: Option<Instant>,
@@ -699,9 +703,10 @@ impl App {
             changed: BTreeSet::new(),
             ticks,
             question: None,
-            asked: Instant::now(),
-            resized: Instant::now() - PAUSE,
-            bar_changed: Instant::now() - PAUSE,
+            asked: None,
+            resized: Instant::now().checked_sub(PAUSE),
+            bar_changed: Instant::now().checked_sub(PAUSE),
+            pause_pending: false,
             notice_until: None,
             paused_until: None,
             stopping: None,
@@ -794,10 +799,23 @@ impl App {
     /// notification, at the end of the pause of the keys, and when the
     /// runs that stop get SIGKILL.
     fn deadline(&self) -> Option<Instant> {
-        [self.notice_until, self.paused_until, self.stopping]
+        [self.notice_until, self.stopping]
             .into_iter()
             .flatten()
             .min()
+    }
+
+    /// A frame that shows the state of now left stepbook `at` that time.
+    /// The guards and the pause that wait for it start then: on a slow
+    /// link, a held frame leaves the old one on the screen, and the user
+    /// acts on it (spec 7.5).
+    fn shown(&mut self, at: Instant) {
+        self.asked.get_or_insert(at);
+        self.bar_changed.get_or_insert(at);
+        self.resized.get_or_insert(at);
+        if std::mem::take(&mut self.pause_pending) {
+            self.paused_until = Some(at + PAUSE);
+        }
     }
 
     fn expire(&mut self) {
@@ -805,9 +823,6 @@ impl App {
         if self.notice_until.is_some_and(|until| now >= until) {
             self.notice_until = None;
             self.view.notice = None;
-        }
-        if self.paused_until.is_some_and(|until| now >= until) {
-            self.paused_until = None;
         }
     }
 
@@ -817,11 +832,21 @@ impl App {
     /// program would act on the document: a second ctrl-c would quit
     /// stepbook, and Down then Enter would run another block (spec 7.2).
     fn pause(&mut self, i: usize) {
-        let until = Instant::now() + PAUSE;
-        self.paused_until = Some(until);
+        let until = self.pause_keys();
         let label = self.view.doc.label(i);
         self.view.notice = Some(format!("keys off for 1 s: {label} no longer takes them"));
         self.notice_until = Some(until);
+    }
+
+    /// Makes the keys and the taps do nothing until 1 s after the next
+    /// frame leaves stepbook, and returns the end of the pause if that
+    /// frame leaves now. The end stays after the pause, so that an event
+    /// that came during it and waited still does nothing.
+    fn pause_keys(&mut self) -> Instant {
+        let until = Instant::now() + PAUSE;
+        self.paused_until = Some(until);
+        self.pause_pending = true;
+        until
     }
 
     /// An event that comes now, as the tests send them.
@@ -836,7 +861,7 @@ impl App {
     /// slow link fills the terminal (spec 7.5).
     fn handle_at(&mut self, event: &Event, at: Instant, size: Size) -> Option<Exit> {
         if let Event::Resize(..) = event {
-            self.resized = at;
+            self.resized = None;
             self.resize(size);
         }
         let paused = self.paused_until.is_some_and(|until| at < until);
@@ -929,7 +954,7 @@ impl App {
             }
             Action::Input => {
                 let i = self.view.selected?;
-                match (self.view.running(i), self.just_ended(i)) {
+                match (self.view.running(i), self.just_ended(i, at)) {
                     (true, _) => {
                         // A notification of the document view, such as
                         // `already running: i to type`, would hide the keys
@@ -955,7 +980,7 @@ impl App {
                     self.view.notice = None;
                 }
                 self.open_full(i, size, view::Back::Normal);
-                if self.just_ended(i) {
+                if self.just_ended(i, at) {
                     self.pause(i);
                 }
             }
@@ -1020,7 +1045,7 @@ impl App {
         let bar = self.view.bar();
         let exit = self.tap_on(hit, now, size);
         if self.view.bar() != bar {
-            self.bar_changed = now;
+            self.bar_changed = None;
         }
         exit
     }
@@ -1032,14 +1057,18 @@ impl App {
         let last = self.last_tap.take();
         // The keyboard of a phone resizes the terminal as it shows: a tap
         // aimed at the frame before would hit what the new frame put there.
-        if now - self.resized < PAUSE {
+        if self.resized.is_none_or(|resized| now - resized < PAUSE) {
             return None;
         }
         match hit {
             // A tap that the user aimed at another button before the
             // question showed must not answer it.
-            view::Hit::Button(view::Button::Yes) if now - self.asked < PAUSE => {}
-            view::Hit::Button(_) if now - self.bar_changed < DOUBLE_TAP => {}
+            view::Hit::Button(view::Button::Yes)
+                if self.asked.is_none_or(|asked| now - asked < PAUSE) => {}
+            view::Hit::Button(_)
+                if self
+                    .bar_changed
+                    .is_none_or(|changed| now - changed < DOUBLE_TAP) => {}
             view::Hit::Button(button) => return self.button(button, now, size),
             _ if self.question.is_some() => {
                 return self.handle_at(&press(KeyCode::Char('n')), now, size);
@@ -1089,6 +1118,13 @@ impl App {
     /// A key or a paste in the line editor of block `i` (spec 7.5). The line
     /// reaches the program only on Enter, in one write.
     fn edit(&mut self, i: usize, event: &Event) {
+        if self.view.line.as_ref().is_some_and(|line| line.dropped) {
+            if matches!(event, Event::Key(key) if key.kind != KeyEventKind::Release && key.code == KeyCode::Esc)
+            {
+                self.view.line = None;
+            }
+            return;
+        }
         if matches!(event, Event::Key(key) if key.kind != KeyEventKind::Release && key.code == KeyCode::Enter)
         {
             return self.send_line(i);
@@ -1176,13 +1212,16 @@ impl App {
     }
 
     /// Drops the hidden line of the editor, says why, and pauses the keys
-    /// and the taps (see `mask`).
+    /// and the taps (see `mask`). The editor then takes nothing until
+    /// Cancel: the rest of the password would make a hidden line for the
+    /// next program.
     fn drop_line(&mut self, why: &str) {
         if let Some(line) = &mut self.view.line {
             line.text.clear();
+            line.dropped = true;
         }
         self.notify(why.into());
-        self.paused_until = Some(Instant::now() + PAUSE);
+        self.pause_keys();
     }
 
     /// Sends a key or a paste to the run of block `i`, in input mode or in
@@ -1223,9 +1262,10 @@ impl App {
         });
     }
 
-    fn just_ended(&self, i: usize) -> bool {
+    /// Whether the run of block `i` ended less than 1 s before `at`.
+    fn just_ended(&self, i: usize, at: Instant) -> bool {
         let ended = self.ran.get(&i).and_then(|ran| ran.ended);
-        ended.is_some_and(|ended| ended.elapsed() < PAUSE)
+        ended.is_some_and(|ended| at.saturating_duration_since(ended) < PAUSE)
     }
 
     /// The keys of the full-screen view after the run: they scroll the
@@ -1339,7 +1379,7 @@ impl App {
 
     /// Asks `question` in the footer (spec 7.4).
     fn ask(&mut self, question: Question) {
-        self.asked = Instant::now();
+        self.asked = None;
         self.view.question = Some(self.question_text(&question));
         self.question = Some(question);
     }
@@ -1588,7 +1628,7 @@ impl App {
         let pause =
             self.view.input_block().is_none() && selected.is_some() && !before.is_some_and(same);
         if pause {
-            self.paused_until = Some(Instant::now() + PAUSE);
+            self.pause_keys();
         }
         // A reload can change the label of the block of the question.
         if let Some(question @ (Question::Rerun(_) | Question::Paste { .. })) = &self.question {
@@ -1801,6 +1841,7 @@ fn event_loop(
         terminal.swap_buffers();
         terminal.draw(|frame| app.view.draw(frame))?;
         execute!(terminal.backend_mut(), EndSynchronizedUpdate)?;
+        app.shown(Instant::now());
         if std::mem::take(&mut app.bell) {
             terminal.backend_mut().write_all(b"\x07")?;
             terminal.backend_mut().flush()?;
@@ -3249,9 +3290,8 @@ echo \"got $x\"
         assert_eq!(app.deadline(), Some(until));
         // A second ctrl-c, typed for the program, does not quit.
         assert_eq!(app.handle(&ctrl('c'), SIZE), None);
+        // At the end of the pause, it quits.
         app.paused_until = Some(Instant::now());
-        app.expire();
-        assert_eq!(app.paused_until, None);
         assert_eq!(app.handle(&ctrl('c'), SIZE), Some(Exit::Quit));
     }
 
@@ -3943,7 +3983,7 @@ seq 100
 
     /// A tap long after the last change of the bar.
     fn tap_at(app: &mut App, column: u16, row: u16) -> Option<Exit> {
-        app.bar_changed = Instant::now() - DOUBLE_TAP;
+        app.bar_changed = Instant::now().checked_sub(DOUBLE_TAP);
         app.handle(&mouse(TAP, column, row), SIZE)
     }
 
@@ -3979,7 +4019,7 @@ seq 100
         let mut app = touch_app("```bash\ntrue\n```\n", tmp.path());
         assert_eq!(tap_at(&mut app, 79, 22), None);
         assert_eq!(app.view.question.as_deref(), Some("Quit?"));
-        app.asked = Instant::now() - PAUSE;
+        app.asked = Instant::now().checked_sub(PAUSE);
         assert_eq!(tap_at(&mut app, 40, 22), Some(Exit::Quit));
     }
 
@@ -3998,7 +4038,7 @@ seq 100
         tap_at(&mut app, 0, 22);
         tap_at(&mut app, 40, 22);
         assert_eq!(app.question, Some(Question::Rerun(0)));
-        app.asked = Instant::now() - PAUSE;
+        app.asked = Instant::now().checked_sub(PAUSE);
         tap_at(&mut app, 40, 22);
         assert!(app.question.is_none() && running(&app));
         read_until(&mut app, SIZE, |app| !running(app));
@@ -4193,7 +4233,13 @@ seq 100
         assert_eq!(app.view.line.as_ref().map(|line| line.masked), Some(true));
         // The prompt times out: the line was for it.
         read_until(&mut app, SIZE, |app| output(app, 0).contains("timeout"));
-        assert_eq!(app.view.line, Some(view::LineEdit::default()));
+        assert_eq!(
+            app.view.line,
+            Some(view::LineEdit {
+                dropped: true,
+                ..view::LineEdit::default()
+            })
+        );
         assert!(app.view.notice.is_some());
         // The keys and the taps pause, as when stepbook stops sending the
         // keys on its own: a Send meant for the password would send an
@@ -4201,6 +4247,19 @@ seq 100
         key(&mut app, KeyCode::Enter);
         assert!(app.paused_until.is_some());
         app.paused_until = None;
+        // Then the editor takes nothing until Cancel: the rest of the
+        // password would make a hidden line for the next program.
+        type_text(&mut app, "x");
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.view.line,
+            Some(view::LineEdit {
+                dropped: true,
+                ..view::LineEdit::default()
+            })
+        );
+        key(&mut app, KeyCode::Esc);
+        app.button(view::Button::Type, Instant::now(), SIZE);
         type_text(&mut app, "x");
         key(&mut app, KeyCode::Enter);
         read_until(&mut app, SIZE, |app| !running(app));
@@ -4226,7 +4285,13 @@ seq 100
             std::thread::sleep(Duration::from_millis(10));
         }
         key(&mut app, KeyCode::Enter);
-        assert_eq!(app.view.line, Some(view::LineEdit::default()));
+        assert_eq!(
+            app.view.line,
+            Some(view::LineEdit {
+                dropped: true,
+                ..view::LineEdit::default()
+            })
+        );
         app.ran[&0].run.as_ref().unwrap().write(b"x\n");
         read_until(&mut app, SIZE, |app| !running(app));
         assert_eq!(output(&app, 0), "x\nnext=x");
@@ -4240,7 +4305,7 @@ seq 100
         app.handle(&Event::Resize(80, 24), SIZE);
         tap_at(&mut app, 20, 5);
         assert_eq!(app.view.selected, Some(0));
-        app.resized = Instant::now() - PAUSE;
+        app.resized = Instant::now().checked_sub(PAUSE);
         tap_at(&mut app, 20, 5);
         assert_eq!(app.view.selected, Some(1));
     }
@@ -4254,8 +4319,10 @@ seq 100
         // Quit asks; a double tap on the No in the place of Run must not
         // run the selected block.
         app.tap(bar(view::Button::Quit), t, SIZE);
+        app.shown(t);
         let t = t + PAUSE;
         app.tap(bar(view::Button::No), t, SIZE);
+        app.shown(t);
         app.tap(bar(view::Button::Run), t + Duration::from_millis(150), SIZE);
         assert!(!running(&app));
         app.tap(bar(view::Button::Run), t + DOUBLE_TAP, SIZE);
@@ -4282,11 +4349,15 @@ seq 100
             app.view.line,
             Some(view::LineEdit {
                 text: String::new(),
-                masked: true
+                masked: true,
+                dropped: true,
             })
         );
         assert!(app.view.notice.is_some() && app.paused_until.is_some());
         app.paused_until = None;
+        key(&mut app, KeyCode::Esc);
+        app.button(view::Button::Type, Instant::now(), SIZE);
+        app.refresh(SIZE);
         type_text(&mut app, "ab");
         key(&mut app, KeyCode::Enter);
         read_until(&mut app, SIZE, |app| !running(app));
@@ -4326,6 +4397,8 @@ seq 100
             app.run_of(0).is_some_and(|run| run.events.is_empty())
         });
         app.paused_until = None;
+        key(&mut app, KeyCode::Esc);
+        app.button(view::Button::Type, Instant::now(), SIZE);
         type_text(&mut app, "x");
         key(&mut app, KeyCode::Enter);
         read_until(&mut app, SIZE, |app| !running(app));
@@ -4350,5 +4423,72 @@ seq 100
         app.ran[&0].run.as_ref().unwrap().write(b"x\n");
         read_until(&mut app, SIZE, |app| !running(app));
         assert!(output(&app, 0).ends_with("got x"), "{}", output(&app, 0));
+    }
+
+    #[test]
+    fn keys_that_came_during_a_pause_do_nothing_after_its_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = touch_app(TWO_BLOCKS, tmp.path());
+        let start = Instant::now() - Duration::from_millis(1200);
+        app.paused_until = Some(start + PAUSE);
+        // The loop ends the notifications before it takes the next event,
+        // which a held frame kept in the channel.
+        app.expire();
+        app.handle_at(
+            &press(KeyCode::Down),
+            start + Duration::from_millis(300),
+            SIZE,
+        );
+        assert_eq!(app.view.selected, Some(0));
+        app.handle_at(&press(KeyCode::Down), Instant::now(), SIZE);
+        assert_eq!(app.view.selected, Some(1));
+    }
+
+    #[test]
+    fn an_i_that_came_just_after_the_end_of_a_run_pauses_the_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app("```bash\ntrue\n```\n", tmp.path());
+        enter(&mut app, SIZE);
+        read_until(&mut app, SIZE, |app| !running(app));
+        let ended = Instant::now() - Duration::from_secs(2);
+        app.ran.get_mut(&0).unwrap().ended = Some(ended);
+        app.handle_at(
+            &press(KeyCode::Char('i')),
+            ended + Duration::from_millis(300),
+            SIZE,
+        );
+        assert!(app.paused_until.is_some());
+    }
+
+    #[test]
+    fn a_guard_starts_when_a_frame_shows_what_it_guards() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = touch_app("```bash\ntrue\n```\n", tmp.path());
+        enter(&mut app, SIZE);
+        read_until(&mut app, SIZE, |app| !running(app));
+        let yes = view::Hit::Button(view::Button::Yes);
+        let t = Instant::now();
+        app.tap(view::Hit::Button(view::Button::Run), t, SIZE);
+        // A slow link holds the frame of the question for 1.5 s: the user
+        // still sees the bar before it.
+        let shown = t + Duration::from_millis(1500);
+        app.tap(yes, shown - Duration::from_millis(100), SIZE);
+        assert_eq!(app.question, Some(Question::Rerun(0)));
+        app.shown(shown);
+        app.tap(yes, shown + Duration::from_millis(500), SIZE);
+        assert_eq!(app.question, Some(Question::Rerun(0)));
+        app.tap(yes, shown + PAUSE, SIZE);
+        assert!(app.question.is_none() && running(&app));
+        read_until(&mut app, SIZE, |app| !running(app));
+        // So does a pause.
+        app.pause(0);
+        let shown = Instant::now() + Duration::from_secs(2);
+        app.shown(shown);
+        app.handle_at(
+            &press(KeyCode::Enter),
+            shown + Duration::from_millis(500),
+            SIZE,
+        );
+        assert!(app.question.is_none());
     }
 }

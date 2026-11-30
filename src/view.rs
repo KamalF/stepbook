@@ -120,6 +120,8 @@ pub struct LineEdit {
     /// Whether the echo of the run is off: the text then shows as
     /// `*`.
     pub masked: bool,
+    /// Whether stepbook dropped a hidden line (spec 7.5).
+    pub dropped: bool,
 }
 
 /// A button of the bar of touch mode (spec 7.5).
@@ -1428,9 +1430,10 @@ fn table(aligns: &[Alignment], rows: &[Vec<Cell>], width: usize) -> Vec<Line<'st
 fn line_footer(line: &LineEdit, width: u16) -> Line<'static> {
     let reversed = Style::new().add_modifier(Modifier::REVERSED);
     let (mode, prompt) = (" TYPE ", "  > ");
-    let text = match line.masked {
-        true => vec![Span::raw("*".repeat(line.text.chars().count()))],
-        false => escaped(&line.text, Style::new()),
+    let text = match (line.dropped, line.masked) {
+        (true, _) => vec![Span::styled("line dropped: Cancel, then Type", WARNING)],
+        (false, true) => vec![Span::raw("*".repeat(line.text.chars().count()))],
+        (false, false) => escaped(&line.text, Style::new()),
     };
     // The mode and the prompt are ASCII: one column per byte.
     let room = usize::from(width).saturating_sub(mode.len() + prompt.len() + 1);
@@ -3444,7 +3447,7 @@ ls
         view.mode = Mode::Input(0);
         view.line = Some(LineEdit {
             text: "yes\u{202e}".into(),
-            masked: false,
+            ..LineEdit::default()
         });
         let screen = screen_with_footer(&view, 40, 9);
         assert_snapshot!(screen.lines().skip(5).collect::<Vec<_>>().join("\n"), @"
@@ -3457,6 +3460,7 @@ ls
             let line = LineEdit {
                 text: text.into(),
                 masked,
+                ..LineEdit::default()
             };
             markup(&[line_footer(&line, 40)])
         };
@@ -3504,7 +3508,7 @@ ls
         assert_eq!(cursor(&view, size), Some((6, 3)));
         view.line = Some(LineEdit {
             text: "ab".into(),
-            masked: false,
+            ..LineEdit::default()
         });
         assert_eq!(cursor(&view, size), Some((12, 5)));
     }
