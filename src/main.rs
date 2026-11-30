@@ -714,7 +714,8 @@ impl App {
             ticks,
             question: None,
             asked: None,
-            reshaped: Instant::now().checked_sub(PAUSE),
+            // The first frame replaces the screen, as a resize does.
+            reshaped: None,
             bar_changed: Instant::now().checked_sub(PAUSE),
             pause_pending: false,
             tapped: None,
@@ -1036,7 +1037,10 @@ impl App {
                 let row = self.rows.get(usize::from(mouse.row));
                 let moved = row.is_some_and(|(_, changed)| within(*changed, at, PAUSE));
                 let hit = match self.view.hit(position, size) {
-                    view::Hit::Block(_) if moved => view::Hit::Nothing,
+                    view::Hit::Block(_) if moved => {
+                        self.moved_notice();
+                        view::Hit::Nothing
+                    }
                     hit => hit,
                 };
                 return self.tap(hit, at, size);
@@ -1103,6 +1107,7 @@ impl App {
         // reload renumbers the blocks: a tap aimed at the frame before
         // would hit what the new frame put there.
         if within(self.reshaped, now, PAUSE) {
+            self.moved_notice();
             return None;
         }
         match hit {
@@ -1130,6 +1135,12 @@ impl App {
             view::Hit::Nothing => {}
         }
         None
+    }
+
+    /// Says that a tap did nothing because the screen moved under it: a
+    /// tap on Run then would act on the block selected before (spec 7.5).
+    fn moved_notice(&mut self) {
+        self.notify("screen moved: tap again".into());
     }
 
     /// A turn of the wheel, `up` or down (spec 7.5). In the full-screen
@@ -1386,7 +1397,8 @@ impl App {
 
     /// Whether a key of the document view acts on what the screen shows:
     /// `Enter`, `i`, `o`, or the answer to a question. In input mode and
-    /// in the full-screen view, keys go to the program, in order.
+    /// in the full-screen view, keys go to the program, in order. A tap
+    /// acts on what the screen shows in every mode (spec 7.5).
     fn acts(&self, event: &Event, size: Size) -> bool {
         if is_tap(event) {
             return true;
@@ -1664,8 +1676,10 @@ impl App {
         let same = |(moved, code): (Option<usize>, String)| {
             moved == selected && selected.is_some_and(|t| self.view.doc.blocks[t].code == code)
         };
-        // Keys that go to a program are not for the document.
+        // A reload renumbers the blocks: taps wait for its frame (spec
+        // 7.5).
         self.reshaped = None;
+        // Keys that go to a program are not for the document.
         let pause =
             self.view.input_block().is_none() && selected.is_some() && !before.is_some_and(same);
         if pause {
@@ -4023,6 +4037,8 @@ seq 100
     fn touch_app(markdown: &str, tmp: &Path) -> App {
         let mut app = app(markdown, tmp);
         app.view.touch = true;
+        // As if the first frame left long ago.
+        app.reshaped = Instant::now().checked_sub(PAUSE);
         app
     }
 
@@ -4350,6 +4366,7 @@ seq 100
         app.handle(&Event::Resize(80, 24), SIZE);
         tap_at(&mut app, 20, 5);
         assert_eq!(app.view.selected, Some(0));
+        assert_eq!(app.view.notice.as_deref(), Some("screen moved: tap again"));
         app.reshaped = Instant::now().checked_sub(PAUSE);
         tap_at(&mut app, 20, 5);
         assert_eq!(app.view.selected, Some(1));
@@ -4557,6 +4574,9 @@ seq 100
         app.handle_at(&mouse(TAP, 20, 5), t + ms(100), SIZE);
         app.handle_at(&mouse(TAP, 20, 5), t + ms(250), SIZE);
         assert!(!running(&app));
+        // The footer says why the tap did nothing: Run would act on the
+        // block selected before.
+        assert_eq!(app.view.notice.as_deref(), Some("screen moved: tap again"));
         // Row 2 still shows block a.
         app.view.selected = Some(1);
         app.handle_at(&mouse(TAP, 20, 2), t + ms(300), SIZE);
@@ -4623,6 +4643,23 @@ seq 100
         app.handle_at(&mouse(TAP, 20, 5), t, SIZE);
         app.handle_at(&mouse(TAP, 20, 5), t + ms(10), SIZE);
         app.handle_at(&mouse(TAP, 20, 5), t + ms(150), SIZE);
+        assert!(!running(&app));
+    }
+
+    #[test]
+    fn taps_do_nothing_for_a_second_after_the_first_frame() {
+        let tmp = tempfile::tempdir().unwrap();
+        // The guards as App::new sets them.
+        let mut app = app(TWO_BLOCKS, tmp.path());
+        app.view.touch = true;
+        let t = Instant::now();
+        app.drawn(SIZE);
+        app.shown(t);
+        app.tap(
+            view::Hit::Button(view::Button::Run),
+            t + Duration::from_millis(100),
+            SIZE,
+        );
         assert!(!running(&app));
     }
 }
