@@ -599,9 +599,10 @@ struct App {
     /// When the frame of the last question left stepbook, or none until
     /// it does: a tap on Yes in its first second does nothing (spec 7.5).
     asked: Option<Instant>,
-    /// When the frame after the last resize left stepbook, or none until
-    /// it does: a tap in the next second does nothing (spec 7.5).
-    resized: Option<Instant>,
+    /// When the frame after the last resize or reload left stepbook, or
+    /// none until it does: both move every target, and a tap in the next
+    /// second does nothing (spec 7.5).
+    reshaped: Option<Instant>,
     /// When the frame after the last tap that changed the buttons of the
     /// bar left stepbook, or none until it does: a tap on the bar soon
     /// after does nothing (spec 7.5).
@@ -713,7 +714,7 @@ impl App {
             ticks,
             question: None,
             asked: None,
-            resized: Instant::now().checked_sub(PAUSE),
+            reshaped: Instant::now().checked_sub(PAUSE),
             bar_changed: Instant::now().checked_sub(PAUSE),
             pause_pending: false,
             tapped: None,
@@ -834,7 +835,7 @@ impl App {
     fn shown(&mut self, at: Instant) {
         self.asked.get_or_insert(at);
         self.bar_changed.get_or_insert(at);
-        self.resized.get_or_insert(at);
+        self.reshaped.get_or_insert(at);
         for (_, changed) in &mut self.rows {
             changed.get_or_insert(at);
         }
@@ -889,13 +890,17 @@ impl App {
     /// slow link fills the terminal (spec 7.5).
     fn handle_at(&mut self, event: &Event, at: Instant, size: Size) -> Option<Exit> {
         if let Event::Resize(..) = event {
-            self.resized = None;
+            self.reshaped = None;
             self.resize(size);
         }
         let paused = self.paused_until.is_some_and(|until| at < until);
         // A tap acts as a key does, and the wheel moves the selection
         // (spec 7.5).
         if self.stopping.is_some() || paused && matches!(event, Event::Key(_) | Event::Mouse(_)) {
+            // A tap counts for the burst rule all the same (spec 7.5).
+            if is_tap(event) {
+                self.tapped = Some(at);
+            }
             return None;
         }
         // Without --touch, the terminal can still report the mouse for a
@@ -1094,9 +1099,10 @@ impl App {
             .tapped
             .replace(now)
             .is_some_and(|at| since(at) < TAP_GAP);
-        // The keyboard of a phone resizes the terminal as it shows: a tap
-        // aimed at the frame before would hit what the new frame put there.
-        if within(self.resized, now, PAUSE) {
+        // The keyboard of a phone resizes the terminal as it shows, and a
+        // reload renumbers the blocks: a tap aimed at the frame before
+        // would hit what the new frame put there.
+        if within(self.reshaped, now, PAUSE) {
             return None;
         }
         match hit {
@@ -1659,6 +1665,7 @@ impl App {
             moved == selected && selected.is_some_and(|t| self.view.doc.blocks[t].code == code)
         };
         // Keys that go to a program are not for the document.
+        self.reshaped = None;
         let pause =
             self.view.input_block().is_none() && selected.is_some() && !before.is_some_and(same);
         if pause {
@@ -3856,12 +3863,8 @@ read
         // Taps on two blocks.
         app.tap(view::Hit::Block(0), t + DOUBLE_TAP + ms(100), SIZE);
         app.tap(view::Hit::Block(1), t + DOUBLE_TAP + ms(200), SIZE);
-        // Two taps that the network delivered at once, then a third tap:
-        // none of them is a second tap.
-        app.tap(view::Hit::Block(1), t + DOUBLE_TAP + ms(210), SIZE);
-        app.tap(view::Hit::Block(1), t + DOUBLE_TAP + ms(300), SIZE);
         assert!(!running(&app));
-        app.tap(view::Hit::Block(1), t + DOUBLE_TAP + ms(400), SIZE);
+        app.tap(view::Hit::Block(1), t + DOUBLE_TAP + ms(300), SIZE);
         assert!(app.view.running(1) && !app.view.running(0));
         read_until(&mut app, SIZE, |app| !running(app));
     }
@@ -4347,7 +4350,7 @@ seq 100
         app.handle(&Event::Resize(80, 24), SIZE);
         tap_at(&mut app, 20, 5);
         assert_eq!(app.view.selected, Some(0));
-        app.resized = Instant::now().checked_sub(PAUSE);
+        app.reshaped = Instant::now().checked_sub(PAUSE);
         tap_at(&mut app, 20, 5);
         assert_eq!(app.view.selected, Some(1));
     }
@@ -4582,6 +4585,44 @@ seq 100
         app.tap(view::Hit::Block(0), t, SIZE);
         app.tap(view::Hit::Block(1), t + ms(10), SIZE);
         app.tap(view::Hit::Block(1), t + ms(110), SIZE);
+        assert!(!running(&app));
+    }
+
+    #[test]
+    fn taps_do_nothing_for_a_second_after_a_reload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = touch_app("", tmp.path());
+        let text = fence("a", "true") + &fence("b", "touch b");
+        std::fs::write(app.session.file(), &text).unwrap();
+        app.reload(SIZE);
+        let t = Instant::now();
+        app.drawn(SIZE);
+        app.shown(t - PAUSE);
+        // A block comes before b, at the place of b, with the index of b.
+        let text = fence("a", "true") + &fence("n", "touch n") + &fence("b", "touch b");
+        std::fs::write(app.session.file(), &text).unwrap();
+        app.reload(SIZE);
+        app.drawn(SIZE);
+        app.shown(t);
+        let ms = Duration::from_millis;
+        app.handle_at(&mouse(TAP, 20, 5), t + ms(100), SIZE);
+        app.handle_at(&mouse(TAP, 20, 5), t + ms(250), SIZE);
+        assert!(!running(&app));
+        // A second later, taps act again.
+        app.handle_at(&mouse(TAP, 20, 5), t + PAUSE, SIZE);
+        assert_eq!(app.view.selected, Some(1));
+    }
+
+    #[test]
+    fn a_tap_that_a_pause_drops_still_counts_for_the_next_tap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = touch_app(TWO_BLOCKS, tmp.path());
+        let ms = Duration::from_millis;
+        let t = Instant::now();
+        app.paused_until = Some(t + ms(5));
+        app.handle_at(&mouse(TAP, 20, 5), t, SIZE);
+        app.handle_at(&mouse(TAP, 20, 5), t + ms(10), SIZE);
+        app.handle_at(&mouse(TAP, 20, 5), t + ms(150), SIZE);
         assert!(!running(&app));
     }
 }
