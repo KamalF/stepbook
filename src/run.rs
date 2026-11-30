@@ -1576,9 +1576,11 @@ mod tests {
             let log = fs::read_to_string(tmp.path().join("log")).unwrap();
             assert_eq!(log.lines().count(), 20001, "{handler}");
             // The tee read the end of its input: the wrapper did not wait
-            // its whole second.
+            // its whole second, which alone would take the run to 1 s. A
+            // debug build takes 0.3 to 0.9 s to read the 20,000 lines when
+            // the suite runs on 16 threads.
             assert!(
-                started.elapsed() < std::time::Duration::from_millis(900),
+                started.elapsed() < std::time::Duration::from_secs(1),
                 "{handler}"
             );
         }
