@@ -591,6 +591,19 @@ Kamal ran the release on 2026-11-19, from `~/dev/claude/runbooks/2026-11-19-step
 - CI passed on `main` (27bff0e), then the tag `v0.2.0` started the release workflow: both musl builds took under 4 minutes. The release is immutable, and its notes come from `CHANGELOG.md`.
 - Both archives pass the attestation check. `mise use -g github:KamalF/stepbook@0.2.0` installed a static, stripped binary that prints `stepbook 0.2.0`, and pins 0.2.0 in Kamal's global mise config. In the block, `command -v stepbook` still named 0.1.1: a block gets the PATH that stepbook had at its start. `mise which stepbook` names 0.2.0.
 
+## Touch mode
+
+On 2026-11-30, Kamal asked for a way to use stepbook on a phone, over SSH from a terminal such as Termux, where the keys of stepbook are slow to type. His choices: an option `--touch`, no app and no change to the extra keys of Termux; a tap selects a block and a double tap runs it; a bar of boxed buttons, 3 rows tall, since a row of the terminal is about 3 mm tall on a phone; and a line editor, which sends a whole line to the program at once (spec 7.5).
+
+The plan, on the branch `touch`:
+
+1. `feat`: `--touch` turns on the mouse reports; a tap selects a block, a double tap runs it, and the wheel scrolls.
+2. `feat`: the button bar.
+3. `feat`: the line editor.
+4. `docs`: the README and the changelog.
+
+Claude's choices, which Kamal can still change: no Reload button, since the watcher reloads the file on its own, and `ctrl-r` stays; the first tap does not scroll, so that the second tap of a double tap lands on the same block; the wheel scrolls by one row, and the selection follows only when its block leaves the view.
+
 ## Next
 
 v1 is done. What comes next is Kamal's choice: the ideas of spec 17, the follow-ups of milestone 5 (two of them are choices for Kamal), and the open points below.

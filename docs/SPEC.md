@@ -20,7 +20,7 @@ These upmd features are out of scope:
 - Languages other than bash.
 - Dependencies between blocks (`deps`), workflows, `--all`, `--yes`, CLI mode.
 - File picker, stdin input, images, themes, table of contents, markup mode.
-- Environment editor, search, goto, help popup, mouse support, in-app copy.
+- Environment editor, search, goto, help popup, mouse support, in-app copy. Touch mode (7.5) came after v1, and takes the mouse only with `--touch`.
 - Configuration file and key remapping.
 - Windows. macOS may work but is not a target.
 
@@ -41,7 +41,7 @@ Copy and paste go through the terminal. See 6.4.
 ## 4. Usage
 
 ```text
-stepbook [--log PATH | --no-log] FILE
+stepbook [--touch] [--log PATH | --no-log] FILE
 ```
 
 | Option | Effect |
@@ -49,6 +49,7 @@ stepbook [--log PATH | --no-log] FILE
 | `FILE` | The Markdown runbook: a regular file of at most 1 MB, whose lines nest at most 1,000 levels. A level is a quote or list marker at the start of a line, or 2 columns of the whitespace at the start of the line, around the markers, with a tab as 4 columns. Required. |
 | `--log PATH`, `--log=PATH` | Log file. An empty PATH is an invalid argument. The default is `FILE` with its extension replaced by `.log`. If the log would be the runbook itself, such as for a FILE named `notes.log`, or a PATH that names FILE, through a link too, stepbook does not start: each run would append to the runbook. |
 | `--no-log` | Writes no log. |
+| `--touch` | Touch mode, for a phone (7.5): taps select and run the blocks. stepbook takes the mouse. |
 | `-h`, `--help` / `-V`, `--version` | Prints help or the version. |
 
 - The first run starts in the current directory of the stepbook process.
@@ -184,9 +185,9 @@ No nesting depth can crash stepbook: it walks the document without recursion (up
 
 The terminal handles text selection, copy and paste. They work on every display server that the terminal supports, including Wayland. Terminals and multiplexers that copy on selection (for example herdr in Ghostty) work with no extra step.
 
-To keep this working, stepbook never interferes with the mouse:
+Without `--touch`, stepbook never interferes with the mouse, so that this keeps working:
 
-- It never turns on mouse reporting in the outer terminal.
+- It never turns on mouse reporting in the outer terminal. Touch mode (7.5) does: the terminal then sends the clicks and the drags to stepbook, and a selection needs the way around mouse reporting that the terminal gives, such as shift and drag in many desktop terminals.
 - It never writes a program's raw output to the outer terminal. Programs are drawn through the vt100 screen, so a program cannot turn mouse reporting on either.
 
 - A selection in the document view also contains the sidebar and the gutter. To copy output without them, open the full-screen view (`o`) and select there. That view shows only the block's terminal.
@@ -251,6 +252,19 @@ A paste does nothing in the document view: a line feed in it would run the selec
 ### 7.4 Confirmation dialogs
 
 A question shows in the footer, in place of the keys, so that it hides no part of the document. The question of a paste (7.2) shows in input mode and in the full-screen view too, and the next key answers it. It ends with the run. `y` confirms. `n`, `Esc` and every other key cancel. A question always shows its `(y/N)`: if the footer is too narrow, the text before it ends with `…`. A notification and the keys end with `…` too, where the footer cuts them. If a resize hid the block to re-run, `y` shows it and asks again, as `Enter` does (7.1).
+
+### 7.5 Touch mode
+
+`--touch` is for a terminal on a phone, such as Termux, where the keys of stepbook are slow to type. stepbook then turns on the mouse reports of its terminal: the presses and the releases of the buttons, and the wheel, in the SGR encoding (modes 1000 and 1006). It does not turn on the reports of motion: each move would draw a frame. A terminal on a phone sends a tap as a press of the left button, and a swipe as turns of the wheel. A mouse works the same way.
+
+- A tap on a row of a block in the document view, on its info line, its code or its output, selects the block. The view does not scroll: the block must stay under the finger for a second tap.
+- A second tap on the same block, less than 400 ms after the first, acts as `Enter` (7.1, 8.1). If `j` or `k` would scroll to show the block, the double tap only does that scroll.
+- A tap on a row of the sidebar selects its block, and scrolls as `j` and `k` do.
+- A tap acts on the screen as drawn, as `Enter` does (7.1). While the keys do nothing (7.2, 10), taps do nothing either. On a screen too small for the view, a tap does nothing.
+- In input mode, a tap on a block does nothing: the keys go to the program of the selected block.
+- While a question shows, a tap answers no, and the wheel does nothing: `y` shows the selected block before it runs the block of the question (7.4), so the selection must not move.
+- In the document view, a turn of the wheel scrolls by one row. Termux sends a turn for each row that the finger moves. If the view no longer shows the info line or the code of the selected block, the selection moves to the first block whose info line is in view, else to the first block in view. In input mode, the selection stays: it is the block that takes the keys.
+- In the full-screen view after the run, a turn of the wheel scrolls the output by one line. While a running program is on the alternate screen, a turn sends `↑` or `↓` to it, as a terminal does without mouse reporting, so that less and htop scroll. On the main screen, a turn does nothing.
 
 ## 8. Running blocks
 
@@ -389,7 +403,7 @@ Blocks are matched by key between the old and the new file. Among blocks with th
 - stepbook needs a terminal that draws the characters of ambiguous East Asian width 1 column wide, as ratatui counts them. On a terminal set to draw them wide, such as VTE with that option or `xterm -cjk_width`, the text after such a character shifts, in code too. The next text that stepbook draws at its own column then covers the end of the shifted text: a space, or a whole command, can vanish.
 - A terminal that applies the bidi algorithm on its own, such as VTE or Konsole, can draw code with right-to-left text, such as Hebrew or Arabic, in another order than bash reads it. stepbook escapes the bidi controls (6.5), not the letters. Ghostty does not reorder.
 - While it runs, stepbook turns the autowrap of the terminal off: a character that the terminal draws wider than ratatui counts must not wrap into the row below and move what is there.
-- On exit, stepbook restores the terminal, autowrap, bracketed paste and the cursor included, and ends a synchronized update that a failed frame left open. It also deletes the workspace. It does the same on the signals of 4.
+- On exit, stepbook restores the terminal, autowrap, bracketed paste and the cursor included, and ends a synchronized update that a failed frame left open. It turns the mouse reports off, without `--touch` too: the panic hook does not know the mode. It also deletes the workspace. It does the same on the signals of 4.
 - Whenever stepbook ends, after a signal, a panic or a terminal error too, it sends SIGHUP to the processes of the runs that have not ended, and to the background jobs of those that have: the processes of the session of each wrapper that it spawned. The close of a PTY reaches only its process group in the foreground. After up to 0.2 s, it sends SIGKILL to those left, then deletes the workspace: a wrapper that outlived stepbook would write its state where the workspace was.
 - A panic hook restores the terminal and deletes the workspace too. Then it ends stepbook, even after a panic in another thread: the main thread would go on drawing on the restored terminal.
 
@@ -678,3 +692,5 @@ This spec is the source of truth. A change of decision updates it in the same co
 | A block waits for input when its terminal hides input on two ticks in a row, and the bell and the toast need the main screen when the wait starts (6.2), at Kamal's choice: an ncurses program, such as htop or nano, turns the echo off a moment before it takes the alternate screen, and output that left the alternate screen started a new wait. This replaces the condition of the alternate screen in the row of the echo off and the signal keys on. The alert comes 0.5 to 1 s after the prompt | 2026-11-19 |
 | A prompt that follows another program that hides input, within a tick, joins its wait and rings no bell (6.2), at Kamal's choice: a bell for each wait that shows on the main screen would need two more flags per run, and would still miss ffmpeg then sudo. A prompt behind a relay, such as `ssh -t`, never counts: the relay keeps the terminal of the run raw. The review loop found both | 2026-11-19 |
 | A block waits for input when its terminal has the echo off, and the line mode or the signal keys on (6.2). This replaces the rule of the echo off and the signal keys on: glibc's `getpass`, which mount.cifs and mkpasswd use, turns the signal keys off and keeps the line mode, so that rule missed it. A raw terminal turns both off. The review loop found it | 2026-11-19 |
+| `--touch` turns on touch mode (7.5), at Kamal's choice: on a phone, the keys of stepbook are slow to type. A tap selects a block, and a double tap runs it, with the rule of `Enter`. stepbook takes the mouse only in this mode: in the default mode, the terminal keeps its own selection (6.4) | 2026-11-30 |
+| In touch mode, the first tap does not scroll, and a turn of the wheel scrolls by one row; the selection follows only when its block leaves the view (7.5): the second tap of a double tap must land on the same block, and a selection that moved at each row would be hard to follow | 2026-11-30 |

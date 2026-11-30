@@ -97,6 +97,17 @@ pub struct Full {
     pub back: Option<Back>,
 }
 
+/// What a tap at a position of the screen is on (spec 7.5).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hit {
+    /// A row of block i in the document view: its info line, its code or
+    /// its output.
+    Block(usize),
+    /// The row of block i in the sidebar.
+    Sidebar(usize),
+    Nothing,
+}
+
 /// The mode after the full-screen view of a program that leaves the
 /// alternate screen (spec 6.3).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -122,6 +133,8 @@ pub struct View {
     /// The background color of the terminal, as red, green and blue, if
     /// it gave it: blocks get a shade of it.
     pub background: Option<(u8, u8, u8)>,
+    /// Touch mode (spec 7.5).
+    pub touch: bool,
     statuses: Vec<Option<Status>>,
     /// Whether the program of each block is on the alternate screen.
     alternates: Vec<bool>,
@@ -157,6 +170,7 @@ impl View {
             question: None,
             notice: None,
             background: None,
+            touch: false,
             statuses: vec![None; blocks],
             alternates: vec![false; blocks],
             waiting: vec![false; blocks],
@@ -602,11 +616,7 @@ impl View {
             .merge_borders(MergeStrategy::Exact);
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        let rows = usize::from(inner.height);
-        let first = match self.selected {
-            Some(i) if i >= rows => i + 1 - rows,
-            _ => 0,
-        };
+        let first = self.sidebar_first(inner.height);
         let label_width = usize::from(inner.width).saturating_sub(3);
         for (y, i) in (inner.y..inner.bottom()).zip(first..self.doc.blocks.len()) {
             let (marker, style) = if self.selected == Some(i) {
@@ -631,6 +641,49 @@ impl View {
             frame
                 .buffer_mut()
                 .set_line(inner.x, y, &Line::from(spans), inner.width);
+        }
+    }
+
+    /// The first block that the sidebar shows, in `rows` rows: it scrolls
+    /// to keep the selected block visible.
+    fn sidebar_first(&self, rows: u16) -> usize {
+        let rows = usize::from(rows);
+        match self.selected {
+            Some(i) if i >= rows => i + 1 - rows,
+            _ => 0,
+        }
+    }
+
+    /// What a tap at `at` is on, on a screen of `size`, as the last frame
+    /// drew it.
+    pub fn hit(&self, at: Position, size: Size) -> Hit {
+        if too_small(size) || matches!(self.mode, Mode::Full(_)) {
+            return Hit::Nothing;
+        }
+        let (sidebar, document, _) = self.areas(screen(size));
+        if let Some(sidebar) = sidebar {
+            let inner = Block::bordered().inner(sidebar);
+            if inner.contains(at) {
+                let i = self.sidebar_first(inner.height) + usize::from(at.y - inner.y);
+                return match i < self.doc.blocks.len() {
+                    true => Hit::Sidebar(i),
+                    false => Hit::Nothing,
+                };
+            }
+        }
+        let (shown, text, scroll) = self.shown(screen(size));
+        // The padding of the view counts as its rows.
+        let rows = Block::bordered().inner(document);
+        if !rows.contains(at) {
+            return Hit::Nothing;
+        }
+        let row = scroll + usize::from(at.y - text.y);
+        if row >= shown.len() {
+            return Hit::Nothing;
+        }
+        match shown.row(row) {
+            Row::Info(i, _) | Row::Code(i, _) | Row::Output(i, _) => Hit::Block(i),
+            Row::Page(_) => Hit::Nothing,
         }
     }
 
@@ -659,7 +712,7 @@ impl View {
         }
     }
 
-    fn select(&mut self, i: usize, size: Size) {
+    pub fn select(&mut self, i: usize, size: Size) {
         self.selected = Some(i);
         self.reveal(size);
     }
@@ -692,14 +745,7 @@ impl View {
             .saturating_add_signed(pages * height as isize)
             .min(shown.max_scroll(height));
         let view = self.scroll..self.scroll + height;
-        let blocks: Vec<_> = (0..self.doc.blocks.len()).map(|i| shown.block(i)).collect();
-        let in_view = blocks.iter().position(|b| view.contains(&b.start));
-        let overlap = || {
-            blocks
-                .iter()
-                .position(|b| b.start < view.end && b.end > view.start)
-        };
-        if let Some(i) = in_view.or_else(overlap) {
+        if let Some(i) = self.first_in_view(&shown, &view) {
             let backwards = self
                 .selected
                 .is_some_and(|s| (i as isize - s as isize) * pages < 0);
@@ -707,6 +753,41 @@ impl View {
                 self.selected = Some(i);
             }
         }
+    }
+
+    /// Scrolls by `rows`, down if positive, as a turn of the wheel does in
+    /// touch mode (spec 7.5). If `follow`, and the view no longer shows the
+    /// info line or the code of the selected block, the selection moves as
+    /// for Page Down. Any block that the view shows can take it: the
+    /// selected block is out of the view.
+    pub fn scroll_rows(&mut self, rows: isize, size: Size, follow: bool) {
+        let (shown, text, scroll) = self.shown(screen(size));
+        let height = usize::from(text.height);
+        self.scroll = (scroll.saturating_add_signed(rows)).min(shown.max_scroll(height));
+        let view = self.scroll..self.scroll + height;
+        let hidden = |i: usize| {
+            let block = shown.block(i);
+            block.start >= view.end || block.end <= view.start
+        };
+        if follow
+            && self.selected.is_some_and(hidden)
+            && let Some(i) = self.first_in_view(&shown, &view)
+        {
+            self.selected = Some(i);
+        }
+    }
+
+    /// The first block whose info line is in `view`, else the first block
+    /// in it.
+    fn first_in_view(&self, shown: &Shown, view: &Range<usize>) -> Option<usize> {
+        let blocks: Vec<_> = (0..self.doc.blocks.len()).map(|i| shown.block(i)).collect();
+        let in_view = blocks.iter().position(|b| view.contains(&b.start));
+        let overlap = || {
+            blocks
+                .iter()
+                .position(|b| b.start < view.end && b.end > view.start)
+        };
+        in_view.or_else(overlap)
     }
 }
 
@@ -3006,6 +3087,92 @@ pub(crate) mod tests {
         view.scroll = 11;
         view.scroll_pages(1, SMALL);
         assert_eq!(position(&view), (Some(0), 17));
+    }
+
+    #[test]
+    fn the_wheel_scrolls_and_the_selection_follows_once_its_block_leaves_the_view() {
+        let mut view = steps();
+        // Block 0 has its info line on row 5 and its code on 6 and 7, block
+        // 1 on rows 14 to 16. The view shows 6 rows.
+        view.scroll_rows(1, SMALL, true);
+        assert_eq!(position(&view), (Some(0), 1));
+        // Rows 8 to 13: no block, so the selection stays.
+        view.scroll_rows(7, SMALL, true);
+        assert_eq!(position(&view), (Some(0), 8));
+        view.scroll_rows(1, SMALL, true);
+        assert_eq!(position(&view), (Some(1), 9));
+        view.scroll_rows(-9, SMALL, true);
+        assert_eq!(position(&view), (Some(0), 0));
+        view.scroll_rows(14, SMALL, false);
+        assert_eq!(position(&view), (Some(0), 14));
+        view.scroll_rows(-100, SMALL, false);
+        assert_eq!(view.scroll, 0);
+        view.scroll_rows(100, SMALL, false);
+        assert_eq!(view.scroll, 29);
+    }
+
+    #[test]
+    fn a_tap_hits_the_block_of_its_row() {
+        let mut view = view(BLOCKS);
+        let size = Size::new(80, 16);
+        let hit = |view: &View, x, y| view.hit(Position::new(x, y), size);
+        // The sidebar, with a row per block.
+        assert_eq!(hit(&view, 1, 2), Hit::Sidebar(1));
+        assert_eq!(hit(&view, 10, 4), Hit::Sidebar(3));
+        assert_eq!(hit(&view, 5, 5), Hit::Nothing);
+        // The info line and the code of a block, from the padding of the
+        // view to its right border.
+        assert_eq!(hit(&view, 13, 6), Hit::Block(0));
+        assert_eq!(hit(&view, 78, 7), Hit::Block(0));
+        assert_eq!(hit(&view, 79, 7), Hit::Nothing);
+        assert_eq!(hit(&view, 20, 9), Hit::Block(1));
+        // A heading, a blank row, the borders and the footer.
+        for (x, y) in [(20, 1), (20, 8), (20, 0), (20, 15), (12, 7)] {
+            assert_eq!(hit(&view, x, y), Hit::Nothing, "{x} {y}");
+        }
+        // Output rows.
+        let rows = Rows {
+            lines: vec![Line::raw("out")],
+            ..Rows::default()
+        };
+        view.set_output(1, rows, size);
+        assert_eq!(hit(&view, 20, 11), Hit::Block(1));
+        // On a narrow screen, the document view takes the sidebar's place.
+        let narrow = Size::new(60, 16);
+        assert_eq!(view.hit(Position::new(1, 6), narrow), Hit::Block(0));
+        // Under the end of the document, on a screen too small, and in the
+        // full-screen view, a tap is on nothing.
+        let short = self::view(
+            "```bash
+ls
+```
+",
+        );
+        assert_eq!(hit(&short, 20, 2), Hit::Block(0));
+        assert_eq!(hit(&short, 20, 4), Hit::Nothing);
+        assert_eq!(
+            view.hit(Position::new(20, 6), Size::new(80, 7)),
+            Hit::Nothing
+        );
+        view.mode = Mode::Full(Full {
+            block: 0,
+            rows: Rows::default(),
+            scroll: 0,
+            back: None,
+        });
+        assert_eq!(hit(&view, 20, 6), Hit::Nothing);
+    }
+
+    #[test]
+    fn a_tap_on_the_sidebar_hits_the_block_that_its_row_shows_once_it_scrolls() {
+        let step = |i| format!("```bash [name:s{i}]\nls\n```\n\n");
+        let mut view = view(&(1..=20).map(step).collect::<String>());
+        view.selected = Some(19);
+        // 6 rows in the sidebar: the blocks 14 to 19.
+        assert_eq!(
+            view.hit(Position::new(1, 1), Size::new(80, 9)),
+            Hit::Sidebar(14)
+        );
     }
 
     #[test]

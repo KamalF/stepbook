@@ -21,8 +21,8 @@ use crossbeam_channel::{Receiver, RecvError, Select, Sender, TrySendError};
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::cursor::Show;
 use ratatui::crossterm::event::{
-    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers,
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, Event, KeyCode,
+    KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::crossterm::terminal::{
     BeginSynchronizedUpdate, Clear, ClearType, DisableLineWrap, EnableLineWrap,
@@ -36,17 +36,19 @@ use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::process::Signal;
 use signal_hook::consts::{SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 
-const USAGE: &str = "Usage: stepbook [--log PATH | --no-log] FILE";
+const USAGE: &str = "Usage: stepbook [--touch] [--log PATH | --no-log] FILE";
 
 const HELP: &str = "\
 stepbook shows a Markdown runbook and runs its bash blocks one at a time.
 
-Usage: stepbook [--log PATH | --no-log] FILE
+Usage: stepbook [--touch] [--log PATH | --no-log] FILE
 
 Arguments:
   FILE           The Markdown runbook.
 
 Options:
+  --touch        Touch mode, for a phone: tap a block to select it, tap it twice to
+                 run it. stepbook takes the mouse.
   --log PATH     Write the log to PATH. The default is FILE with the extension .log.
   --no-log       Write no log.
   -h, --help     Print this help.
@@ -63,12 +65,15 @@ enum Command {
 struct Args {
     file: PathBuf,
     log: Option<PathBuf>,
+    /// Touch mode (spec 7.5).
+    touch: bool,
 }
 
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut file = None;
     let mut log = None;
     let mut no_log = false;
+    let mut touch = false;
     let mut args = args.into_iter();
     let mut options_end = false;
     while let Some(arg) = args.next() {
@@ -85,6 +90,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, Strin
             "-V" | "--version" => return Ok(Command::Version),
             "--" => options_end = true,
             "--no-log" => no_log = true,
+            "--touch" => touch = true,
             "--log" => match args.next() {
                 Some(path) if !path.is_empty() => {
                     log = Some(set_once(log, PathBuf::from(path))?);
@@ -109,7 +115,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, Strin
         (None, true) => None,
         (None, false) => Some(file.with_extension("log")),
     };
-    Ok(Command::Open(Args { file, log }))
+    Ok(Command::Open(Args { file, log, touch }))
 }
 
 fn set_once(old: Option<PathBuf>, new: PathBuf) -> Result<PathBuf, String> {
@@ -238,7 +244,7 @@ fn open(args: &Args) -> Result<Exit, String> {
     let workspace = run::Workspace::create(&parent).map_err(fail)?;
     let state = run::State::new(dir, std::env::vars_os());
     let session = run::Session::new(workspace, bash, state, file, log_path).map_err(fail)?;
-    let mut terminal = set_up_terminal(session.workspace())
+    let mut terminal = set_up_terminal(session.workspace(), args.touch)
         .map_err(|e| format!("cannot set up the terminal: {}", io_message(&e)))?;
     let background = terminal_input()
         .ok()
@@ -246,6 +252,7 @@ fn open(args: &Args) -> Result<Exit, String> {
     let title = args.file.file_name().unwrap_or(args.file.as_os_str());
     let mut view = view::View::new(doc, title.to_string_lossy().into_owned());
     view.background = background;
+    view.touch = args.touch;
     let mut app = App::new(view, session, crossbeam_channel::tick(TICK));
     app.text = text;
     if std::env::var_os("HERDR_PANE_ID").is_some() {
@@ -293,7 +300,8 @@ fn open(args: &Args) -> Result<Exit, String> {
 /// character that the terminal draws wider than ratatui counts must not
 /// wrap into the row below and move what is there. Bracketed paste is on,
 /// so that a paste never arrives as keys: a line feed in it would run the
-/// selected block.
+/// selected block. In touch mode, the terminal reports the presses and
+/// the releases of the mouse buttons, and the wheel (spec 7.5).
 ///
 /// The panic hook deletes the workspace, restores the terminal, and ends
 /// stepbook: after a panic in another thread, the main thread would go on
@@ -301,7 +309,7 @@ fn open(args: &Args) -> Result<Exit, String> {
 /// term.rs catches it. stepbook sets up the terminal itself:
 /// the panic hook of ratatui 0.30.2 reports a failed restore with eprintln,
 /// which panics again when the terminal is gone, and the process aborts.
-fn set_up_terminal(workspace: &Path) -> std::io::Result<DefaultTerminal> {
+fn set_up_terminal(workspace: &Path, touch: bool) -> std::io::Result<DefaultTerminal> {
     let default_hook = std::panic::take_hook();
     let workspace = workspace.to_owned();
     std::panic::set_hook(Box::new(move |info| {
@@ -323,10 +331,20 @@ fn set_up_terminal(workspace: &Path) -> std::io::Result<DefaultTerminal> {
             DisableLineWrap,
             EnableBracketedPaste
         )?;
+        if touch {
+            stdout.write_all(MOUSE_ON)?;
+        }
         Terminal::new(CrosstermBackend::new(stdout))
     };
     set_up().inspect_err(|_| restore_terminal())
 }
+
+/// Turns on the reports of the presses and releases of the mouse buttons,
+/// with the wheel (mode 1000), in the SGR encoding (mode 1006). Not the
+/// reports of motion (modes 1002 and 1003), which crossterm's
+/// EnableMouseCapture turns on too: each move of the mouse would draw a
+/// frame.
+const MOUSE_ON: &[u8] = b"\x1b[?1000h\x1b[?1006h";
 
 /// The input of the terminal, where crossterm reads the keys: stdin if it
 /// is a terminal, else /dev/tty.
@@ -469,6 +487,9 @@ fn restore_terminal() {
         EndSynchronizedUpdate,
         EnableLineWrap,
         DisableBracketedPaste,
+        // Without --touch too: the panic hook does not know the mode, and
+        // the reports are off already.
+        DisableMouseCapture,
         Show
     );
     let _ = disable_raw_mode();
@@ -588,6 +609,9 @@ struct App {
     bell: bool,
     /// The herdr program, if stepbook runs in a pane of herdr.
     herdr: Option<PathBuf>,
+    /// In touch mode, the block of the last tap in the document view, and
+    /// when it came: a second tap on it soon after runs it (spec 7.5).
+    last_tap: Option<(usize, Instant)>,
 }
 
 /// A question in the footer (spec 7.4).
@@ -627,6 +651,10 @@ enum Incoming {
     Run(usize, run::Event),
 }
 
+/// The most time between the two taps of a double tap, which runs a block
+/// in touch mode (spec 7.5).
+const DOUBLE_TAP: Duration = Duration::from_millis(400);
+
 /// The blink of the glyph of a running block, and the update of its time
 /// (spec 6.2).
 const TICK: Duration = Duration::from_millis(500);
@@ -654,6 +682,7 @@ impl App {
             reapply: false,
             bell: false,
             herdr: None,
+            last_tap: None,
         }
     }
 
@@ -767,8 +796,12 @@ impl App {
         let paused = self
             .paused_until
             .is_some_and(|until| Instant::now() < until);
-        if self.stopping.is_some() || paused && matches!(event, Event::Key(_)) {
+        // A tap acts as a key does (spec 7.5).
+        if self.stopping.is_some() || paused && (matches!(event, Event::Key(_)) || is_tap(event)) {
             return None;
+        }
+        if let Event::Mouse(mouse) = event {
+            return self.mouse(mouse, size);
         }
         if let Some(question) = self.question.take() {
             match event {
@@ -863,6 +896,85 @@ impl App {
             }
         }
         None
+    }
+
+    /// A tap or a turn of the wheel, in touch mode (spec 7.5). On a screen
+    /// too small for the view, which shows only a message, it does nothing.
+    /// While a question shows, a tap answers no, and the wheel does
+    /// nothing: `y` shows the selected block before it runs the block of
+    /// the question, so the selection must not move.
+    fn mouse(&mut self, mouse: &MouseEvent, size: Size) -> Option<Exit> {
+        if view::too_small(size) {
+            return None;
+        }
+        if self.question.is_some() {
+            return match mouse.kind {
+                MouseEventKind::Down(_) => self.handle(&press(KeyCode::Char('n')), size),
+                _ => None,
+            };
+        }
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                let at = ratatui::layout::Position::new(mouse.column, mouse.row);
+                self.tap(self.view.hit(at, size), Instant::now(), size)
+            }
+            MouseEventKind::ScrollUp => self.wheel(-1, size),
+            MouseEventKind::ScrollDown => self.wheel(1, size),
+            _ => {}
+        }
+        None
+    }
+
+    /// A tap on `hit`, at `now`. In the document view, a tap on a block
+    /// selects it, and a second tap on it within `DOUBLE_TAP` acts as
+    /// Enter. The view does not scroll on the first tap: the block must
+    /// stay under the finger for the second one. A tap on the sidebar
+    /// selects its block, as j and k do.
+    fn tap(&mut self, hit: view::Hit, now: Instant, size: Size) {
+        let last = self.last_tap.take();
+        if self.view.mode != view::Mode::Normal {
+            return;
+        }
+        match hit {
+            view::Hit::Block(i) => {
+                let double = last.is_some_and(|(j, at)| j == i && now - at < DOUBLE_TAP);
+                match double && self.view.selected == Some(i) {
+                    true => {
+                        self.handle(&press(KeyCode::Enter), size);
+                    }
+                    false => {
+                        self.view.selected = Some(i);
+                        self.last_tap = Some((i, now));
+                    }
+                }
+            }
+            view::Hit::Sidebar(i) => self.view.select(i, size),
+            view::Hit::Nothing => {}
+        }
+    }
+
+    /// A turn of the wheel, `rows` down if positive (spec 7.5).
+    fn wheel(&mut self, rows: isize, size: Size) {
+        self.last_tap = None;
+        match &self.view.mode {
+            view::Mode::Normal => self.view.scroll_rows(rows, size, true),
+            // The selection is the block that takes the keys.
+            view::Mode::Input(_) => self.view.scroll_rows(rows, size, false),
+            view::Mode::Full(full) => {
+                let i = full.block;
+                match self.ran.get(&i).and_then(|ran| ran.run.as_ref()) {
+                    // As a terminal does on its alternate screen without
+                    // mouse reports: less and htop scroll.
+                    Some(run) if self.view.alternate(i) => {
+                        let code = if rows < 0 { KeyCode::Up } else { KeyCode::Down };
+                        let key = KeyEvent::new(code, KeyModifiers::NONE);
+                        run.write(&term::key_bytes(&key, run.screen.application_cursor()));
+                    }
+                    Some(_) => {}
+                    None => self.view.scroll_full(-rows, size),
+                }
+            }
+        }
     }
 
     /// Sends a key or a paste to the run of block `i`, in input mode or in
@@ -996,6 +1108,9 @@ impl App {
     /// `Enter`, `i`, `o`, or the answer to a question. In input mode and
     /// in the full-screen view, keys go to the program, in order.
     fn acts(&self, event: &Event, size: Size) -> bool {
+        if is_tap(event) {
+            return true;
+        }
         let Event::Key(key) = event else {
             return false;
         };
@@ -1563,6 +1678,16 @@ fn toast_command(herdr: &Path, label: &str) -> std::process::Command {
     command
 }
 
+/// The press of a key with no modifier.
+fn press(code: KeyCode) -> Event {
+    Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+/// Whether an event is a tap, a press of a mouse button (spec 7.5).
+fn is_tap(event: &Event) -> bool {
+    matches!(event, Event::Mouse(mouse) if matches!(mouse.kind, MouseEventKind::Down(_)))
+}
+
 /// Whether a key is ctrl-o, which leaves input mode and the full-screen
 /// view (spec 7.2, 7.3).
 fn is_ctrl_o(key: &KeyEvent) -> bool {
@@ -1778,6 +1903,7 @@ mod tests {
         Ok(Command::Open(Args {
             file: file.into(),
             log: log.map(PathBuf::from),
+            touch: false,
         }))
     }
 
@@ -1795,6 +1921,18 @@ mod tests {
         );
         assert_eq!(parse(&["r.md", "--log=x.txt"]), open("r.md", Some("x.txt")));
         assert_eq!(parse(&["--no-log", "r.md"]), open("r.md", None));
+    }
+
+    #[test]
+    fn touch_turns_on_touch_mode() {
+        let Ok(Command::Open(args)) = parse(&["r.md", "--touch"]) else {
+            panic!("not parsed");
+        };
+        assert!(args.touch);
+        let Ok(Command::Open(args)) = parse(&["r.md"]) else {
+            panic!("not parsed");
+        };
+        assert!(!args.touch);
     }
 
     #[test]
@@ -3366,5 +3504,149 @@ read
             output(&app, 0).lines().last(),
             Some(&*format!("{rows} {columns}"))
         );
+    }
+
+    fn mouse(kind: MouseEventKind, column: u16, row: u16) -> Event {
+        Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    }
+
+    const TAP: MouseEventKind = MouseEventKind::Down(MouseButton::Left);
+
+    const TWO_BLOCKS: &str = "```bash [name:a]\necho a\n```\n\n```bash [name:b]\necho b\n```\n";
+
+    #[test]
+    fn a_tap_selects_a_block_and_a_second_tap_on_it_soon_after_runs_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(TWO_BLOCKS, tmp.path());
+        let ms = Duration::from_millis;
+        let t = Instant::now();
+        app.tap(view::Hit::Block(1), t, SIZE);
+        assert_eq!(app.view.selected, Some(1));
+        // Too late for a double tap.
+        app.tap(view::Hit::Block(1), t + DOUBLE_TAP, SIZE);
+        // Taps on two blocks.
+        app.tap(view::Hit::Block(0), t + DOUBLE_TAP + ms(100), SIZE);
+        app.tap(view::Hit::Block(1), t + DOUBLE_TAP + ms(200), SIZE);
+        assert!(!running(&app));
+        app.tap(view::Hit::Block(1), t + DOUBLE_TAP + ms(300), SIZE);
+        assert!(app.view.running(1) && !app.view.running(0));
+        read_until(&mut app, SIZE, |app| !running(app));
+    }
+
+    #[test]
+    fn a_tap_reaches_the_block_under_it_on_the_screen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(TWO_BLOCKS, tmp.path());
+        // Under the top border of the view, row 5 of the screen shows
+        // `echo b`.
+        assert_eq!(app.handle(&mouse(TAP, 20, 5), SIZE), None);
+        assert_eq!(app.view.selected, Some(1));
+        assert_eq!(app.handle(&mouse(TAP, 20, 5), SIZE), None);
+        assert!(app.view.running(1));
+        read_until(&mut app, SIZE, |app| !running(app));
+        // A release and a move do nothing.
+        app.view.selected = Some(0);
+        app.handle(&mouse(MouseEventKind::Up(MouseButton::Left), 20, 5), SIZE);
+        app.handle(&mouse(MouseEventKind::Moved, 20, 5), SIZE);
+        assert_eq!(app.view.selected, Some(0));
+        // Nor does a tap on a screen too small for the view.
+        app.handle(&mouse(TAP, 20, 5), Size::new(39, 24));
+        assert_eq!(app.view.selected, Some(0));
+    }
+
+    #[test]
+    fn a_tap_on_the_sidebar_selects_its_block_and_shows_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let steps = "Step.\n\n".repeat(30);
+        let mut app = app(
+            &format!("```bash\ntrue\n```\n\n{steps}```bash\ntrue\n```\n"),
+            tmp.path(),
+        );
+        app.tap(view::Hit::Sidebar(1), Instant::now(), SIZE);
+        assert!(app.view.selected == Some(1) && app.view.scroll > 0);
+        // A second tap does not run it.
+        app.tap(view::Hit::Sidebar(1), Instant::now(), SIZE);
+        assert!(!running(&app));
+    }
+
+    #[test]
+    fn taps_act_on_the_screen_as_drawn_and_pause_as_keys_do() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(TWO_BLOCKS, tmp.path());
+        assert!(app.acts(&mouse(TAP, 20, 5), SIZE));
+        assert!(!app.acts(&mouse(MouseEventKind::ScrollDown, 20, 5), SIZE));
+        app.paused_until = Some(Instant::now() + PAUSE);
+        app.handle(&mouse(TAP, 20, 5), SIZE);
+        assert_eq!(app.view.selected, Some(0));
+    }
+
+    #[test]
+    fn while_a_question_shows_a_tap_answers_no_and_the_wheel_does_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let steps = "Step.\n\n".repeat(30);
+        let mut app = app(
+            &format!("```bash\ntrue\n```\n\n{steps}```bash\ntrue\n```\n"),
+            tmp.path(),
+        );
+        enter(&mut app, SIZE);
+        read_until(&mut app, SIZE, |app| !running(app));
+        enter(&mut app, SIZE);
+        app.handle(&mouse(MouseEventKind::ScrollDown, 20, 5), SIZE);
+        assert_eq!(app.view.scroll, 0);
+        assert_eq!(app.question, Some(Question::Rerun(0)));
+        app.handle(&mouse(TAP, 20, 1), SIZE);
+        assert!(app.question.is_none() && !running(&app));
+    }
+
+    #[test]
+    fn in_input_mode_a_tap_on_a_block_does_nothing_and_the_wheel_keeps_the_selection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let steps = "Step.\n\n".repeat(30);
+        let mut app = app(
+            &format!("```bash\nread\n```\n\n{steps}```bash\ntrue\n```\n"),
+            tmp.path(),
+        );
+        enter(&mut app, SIZE);
+        key(&mut app, KeyCode::Char('i'));
+        let now = Instant::now();
+        app.tap(view::Hit::Block(1), now, SIZE);
+        app.tap(view::Hit::Block(1), now, SIZE);
+        app.handle(&mouse(MouseEventKind::ScrollDown, 20, 5), SIZE);
+        assert_eq!(app.view.scroll, 1);
+        assert_eq!(
+            (app.view.selected, &app.view.mode),
+            (Some(0), &view::Mode::Input(0))
+        );
+        app.ran[&0].run.as_ref().unwrap().write(b"\n");
+        read_until(&mut app, SIZE, |app| !running(app));
+    }
+
+    #[test]
+    fn in_the_full_screen_view_the_wheel_scrolls_the_output_or_sends_arrows_to_a_full_screen_program()
+     {
+        let tmp = tempfile::tempdir().unwrap();
+        let block = "```bash\nprintf '\\e[?1049h'\nIFS= read -rsn3 k\nprintf '\\e[?1049l'\nprintf '%q\\n' \"$k\"\nseq 100\n```\n";
+        let mut app = app(block, tmp.path());
+        enter(&mut app, SIZE);
+        read_until(&mut app, SIZE, |app| app.view.alternate(0));
+        key(&mut app, KeyCode::Char('o'));
+        app.handle(&mouse(MouseEventKind::ScrollDown, 20, 5), SIZE);
+        read_until(&mut app, SIZE, |app| !running(app));
+        // The view closed with the alternate screen. Long after the end of
+        // the run, as the keys pause just after it.
+        app.ran.get_mut(&0).unwrap().ended = Some(Instant::now() - Duration::from_secs(5));
+        app.paused_until = None;
+        key(&mut app, KeyCode::Char('o'));
+        until_full_rows(&mut app, |lines| lines.len() > 100);
+        assert!(markup(&full(&app).rows.lines).starts_with("$'\\E[B'\n1\n"));
+        app.handle(&mouse(MouseEventKind::ScrollUp, 20, 5), SIZE);
+        app.handle(&mouse(MouseEventKind::ScrollUp, 20, 5), SIZE);
+        app.handle(&mouse(MouseEventKind::ScrollDown, 20, 5), SIZE);
+        assert_eq!(full(&app).scroll, 1);
     }
 }
