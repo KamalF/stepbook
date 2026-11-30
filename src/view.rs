@@ -33,6 +33,9 @@ const OUTPUT_GUTTER: &str = "╎ ";
 /// line of code or info line. Text never reaches the gutter, so it cannot
 /// fake the mark.
 const WRAP_MARK: &str = "↪";
+/// The rows of the button bar of touch mode: a boxed button is about 9 mm
+/// tall on a phone, where a row is about 3 mm tall (spec 7.5).
+const BAR_HEIGHT: u16 = 3;
 /// The sidebar shows on terminals at least this wide.
 const SIDEBAR_SCREEN_WIDTH: u16 = 80;
 
@@ -105,7 +108,34 @@ pub enum Hit {
     Block(usize),
     /// The row of block i in the sidebar.
     Sidebar(usize),
+    Button(Button),
     Nothing,
+}
+
+/// A button of the bar of touch mode (spec 7.5).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Button {
+    Run,
+    Input,
+    Output,
+    Quit,
+    Back,
+    Yes,
+    No,
+}
+
+impl Button {
+    fn label(self) -> &'static str {
+        match self {
+            Button::Run => "Run",
+            Button::Input => "Input",
+            Button::Output => "Output",
+            Button::Quit => "Quit",
+            Button::Back => "Back",
+            Button::Yes => "Yes",
+            Button::No => "No",
+        }
+    }
 }
 
 /// The mode after the full-screen view of a program that leaves the
@@ -193,6 +223,7 @@ impl View {
             return;
         }
         let (sidebar, document, footer) = self.areas(frame.area());
+        let (_, _, bar) = self.split(frame.area());
         if let Some(sidebar) = sidebar {
             self.draw_sidebar(frame, sidebar);
         }
@@ -236,12 +267,13 @@ impl View {
             }
         }
         frame.render_widget(self.footer(footer.width), footer);
+        self.draw_bar(frame, bar);
     }
 
     /// The full-screen view: only the terminal of the block, so that a
     /// selection copies its text alone (spec 6.4), then the footer.
     fn draw_full(&self, frame: &mut Frame, full: &Full) {
-        let (area, footer) = split(frame.area());
+        let (area, footer, bar) = self.split(frame.area());
         let lines = &full.rows.lines;
         // After the run, the view ends `scroll` lines above the last line.
         let height = usize::from(area.height);
@@ -259,6 +291,7 @@ impl View {
             frame.set_cursor_position((area.x + column, area.y + row as u16));
         }
         frame.render_widget(self.footer(footer.width), footer);
+        self.draw_bar(frame, bar);
     }
 
     pub fn running(&self, i: usize) -> bool {
@@ -278,7 +311,7 @@ impl View {
     /// Scrolls the full-screen view after the run by `lines` toward the
     /// start of the output, between its start and its end.
     pub fn scroll_full(&mut self, lines: isize, size: Size) {
-        let height = usize::from(split(screen(size)).0.height);
+        let height = usize::from(self.split(screen(size)).0.height);
         if let Mode::Full(full) = &mut self.mode {
             let last = full.rows.lines.len().saturating_sub(height);
             full.scroll = full.scroll.saturating_add_signed(lines).min(last);
@@ -310,6 +343,11 @@ impl View {
                 let keys = format!("{}  ↑↓ scroll  o back", self.doc.label(full.block));
                 (label, vec![Span::raw(keys)], "")
             }
+            // The buttons act on the selected block.
+            (None, None, _, None) if self.touch => {
+                let selected = self.selected.map(|i| self.doc.label(i)).unwrap_or_default();
+                (label, escaped(&selected, Style::new()), "")
+            }
             (None, None, _, None) => {
                 let status = self.selected.and_then(|i| self.statuses[i].as_ref());
                 let input = match status {
@@ -335,7 +373,7 @@ impl View {
     /// view and of the footer. The sidebar and the document view share the
     /// border between them.
     fn areas(&self, screen: Rect) -> (Option<Rect>, Rect, Rect) {
-        let (main, footer) = split(screen);
+        let (main, footer, _) = self.split(screen);
         if main.width < SIDEBAR_SCREEN_WIDTH {
             return (None, main, footer);
         }
@@ -523,7 +561,7 @@ impl View {
     /// without the footer in its full-screen view, else the columns of its
     /// code by that height (spec 6.3, 7.3).
     pub fn pty_size(&self, i: usize, size: Size) -> (u16, u16) {
-        let area = split(screen(size)).0;
+        let area = self.split(screen(size)).0;
         let columns = match &self.mode {
             Mode::Full(full) if full.block == i => area.width,
             _ => self.shown(screen(size)).0.page.widths[i] as u16,
@@ -644,6 +682,59 @@ impl View {
         }
     }
 
+    /// The area of the view, of the footer, and of the button bar of touch
+    /// mode, which has no rows in the default mode (spec 7.5).
+    fn split(&self, screen: Rect) -> (Rect, Rect, Rect) {
+        let bar = if self.touch { BAR_HEIGHT } else { 0 };
+        let rows = [
+            Constraint::Fill(1),
+            Constraint::Length(1),
+            Constraint::Length(bar),
+        ];
+        let [main, footer, bar] = Layout::vertical(rows).areas(screen);
+        (main, footer, bar)
+    }
+
+    /// The buttons of the bar, and whether each one applies now. A button
+    /// keeps its place within a mode: one that does not apply shows dim,
+    /// and does what its key does (spec 7.5).
+    pub fn buttons(&self) -> Vec<(Button, bool)> {
+        if self.question.is_some() {
+            return vec![(Button::Yes, true), (Button::No, true)];
+        }
+        if self.input_block().is_some() || matches!(self.mode, Mode::Full(_)) {
+            return vec![(Button::Back, true)];
+        }
+        let status = self.selected.and_then(|i| self.statuses[i].as_ref());
+        let running = matches!(status, Some(Status::Running(_)));
+        let ran = matches!(status, Some(Status::Running(_) | Status::Ended { .. }));
+        vec![
+            (Button::Run, true),
+            (Button::Input, running),
+            (Button::Output, ran),
+            (Button::Quit, true),
+        ]
+    }
+
+    /// The area of each button in `bar`, with a column between two
+    /// buttons: the buttons share the width.
+    fn button_areas(bar: Rect, buttons: usize) -> Vec<Rect> {
+        let columns = vec![Constraint::Fill(1); buttons];
+        Layout::horizontal(columns).spacing(1).split(bar).to_vec()
+    }
+
+    fn draw_bar(&self, frame: &mut Frame, bar: Rect) {
+        let buttons = self.buttons();
+        for ((button, applies), area) in buttons.iter().zip(Self::button_areas(bar, buttons.len()))
+        {
+            let style = if *applies { Style::new() } else { DIM };
+            let label = Paragraph::new(Line::styled(button.label(), style))
+                .centered()
+                .block(Block::bordered().border_style(style));
+            frame.render_widget(label, area);
+        }
+    }
+
     /// The first block that the sidebar shows, in `rows` rows: it scrolls
     /// to keep the selected block visible.
     fn sidebar_first(&self, rows: u16) -> usize {
@@ -657,7 +748,20 @@ impl View {
     /// What a tap at `at` is on, on a screen of `size`, as the last frame
     /// drew it.
     pub fn hit(&self, at: Position, size: Size) -> Hit {
-        if too_small(size) || matches!(self.mode, Mode::Full(_)) {
+        if too_small(size) {
+            return Hit::Nothing;
+        }
+        let (_, _, bar) = self.split(screen(size));
+        if bar.contains(at) {
+            let buttons = self.buttons();
+            let areas = Self::button_areas(bar, buttons.len());
+            let button = buttons
+                .iter()
+                .zip(areas)
+                .find(|(_, area)| area.contains(at));
+            return button.map_or(Hit::Nothing, |((button, _), _)| Hit::Button(*button));
+        }
+        if let Mode::Full(_) = self.mode {
             return Hit::Nothing;
         }
         let (sidebar, document, _) = self.areas(screen(size));
@@ -812,12 +916,6 @@ pub fn too_small(size: Size) -> bool {
 
 fn screen(size: Size) -> Rect {
     Rect::from((Position::ORIGIN, size))
-}
-
-fn split(screen: Rect) -> (Rect, Rect) {
-    let [main, footer] =
-        Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(screen);
-    (main, footer)
 }
 
 /// The rows of the document view: the lines of the page, with the info
@@ -3173,6 +3271,86 @@ ls
             view.hit(Position::new(1, 1), Size::new(80, 9)),
             Hit::Sidebar(14)
         );
+    }
+
+    #[test]
+    fn in_touch_mode_a_bar_of_buttons_shows_under_the_footer() {
+        let mut view = view("```bash [name:check]\nls\n```\n");
+        view.touch = true;
+        assert_snapshot!(screen_with_footer(&view, 40, 9), @"
+        ┌ run.md ──────────────────────────────┐
+        │ «blue,b:▐ »«b:check»                              │
+        │ «blue,b:▐ »«blue:ls»                                 │
+        │                                      │
+        └──────────────────────────────────────┘
+        «r: NORMAL »  check
+        ┌───────┐ «d:┌────────┐» «d:┌───────┐» ┌───────┐
+        │  Run  │ «d:│»  «d:Input» «d:│» «d:│Output» «d:│» │ Quit  │
+        └───────┘ «d:└────────┘» «d:└───────┘» └───────┘
+        ");
+        view.set_status(0, Status::Running(Duration::from_secs(1)));
+        assert_snapshot!(screen_with_footer(&view, 40, 9), @"
+        ┌ run.md ──────────────────────────────┐
+        │ «blue,b:▐ »«b:check»  «yellow:●» running 0:01              │
+        │ «blue,b:▐ »«blue:ls»                                 │
+        │                                      │
+        └──────────────────────────────────────┘
+        «r: NORMAL »  check
+        ┌───────┐ ┌────────┐ ┌───────┐ ┌───────┐
+        │  Run  │ │  Input │ │Output │ │ Quit  │
+        └───────┘ └────────┘ └───────┘ └───────┘
+        ");
+        view.mode = Mode::Input(0);
+        assert_snapshot!(screen_with_footer(&view, 40, 9), @"
+        ┌ run.md ──────────────────────────────┐
+        │ «blue,b:▐ »«b:check»  «yellow:●» running 0:01              │
+        │ «blue,b:▐ »«blue:ls»                                 │
+        │                                      │
+        └──────────────────────────────────────┘
+        «r: INPUT »  keys go to check  ^o leave
+        ┌──────────────────────────────────────┐
+        │                 Back                 │
+        └──────────────────────────────────────┘
+        ");
+        view.mode = Mode::Normal;
+        view.question = Some("Re-run check?".into());
+        assert_snapshot!(screen_with_footer(&view, 40, 9), @"
+        ┌ run.md ──────────────────────────────┐
+        │ «blue,b:▐ »«b:check»  «yellow:●» running 0:01              │
+        │ «blue,b:▐ »«blue:ls»                                 │
+        │                                      │
+        └──────────────────────────────────────┘
+        «r: CONFIRM »  Re-run check? (y/N)
+        ┌──────────────────┐ ┌─────────────────┐
+        │        Yes       │ │       No        │
+        └──────────────────┘ └─────────────────┘
+        ");
+    }
+
+    #[test]
+    fn a_tap_on_the_bar_hits_its_button() {
+        let mut view = view("```bash [name:check]\nls\n```\n");
+        view.touch = true;
+        let size = Size::new(40, 9);
+        let hit = |view: &View, x, y| view.hit(Position::new(x, y), size);
+        assert_eq!(hit(&view, 0, 6), Hit::Button(Button::Run));
+        assert_eq!(hit(&view, 39, 8), Hit::Button(Button::Quit));
+        assert_eq!(hit(&view, 9, 7), Hit::Nothing);
+        assert_eq!(hit(&view, 10, 7), Hit::Button(Button::Input));
+        // The footer is not a button.
+        assert_eq!(hit(&view, 0, 5), Hit::Nothing);
+        view.question = Some("Quit?".into());
+        assert_eq!(hit(&view, 0, 6), Hit::Button(Button::Yes));
+        assert_eq!(hit(&view, 39, 6), Hit::Button(Button::No));
+        // The full-screen view has the bar too.
+        view.question = None;
+        view.mode = Mode::Full(Full {
+            block: 0,
+            rows: Rows::default(),
+            scroll: 0,
+            back: None,
+        });
+        assert_eq!(hit(&view, 20, 7), Hit::Button(Button::Back));
     }
 
     #[test]

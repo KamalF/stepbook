@@ -822,6 +822,10 @@ impl App {
                             },
                             false => self.ask(Question::Rerun(i)),
                         },
+                        // The Quit button asks without runs too.
+                        Question::Quit if yes && self.runs().next().is_none() => {
+                            return Some(Exit::Quit);
+                        }
                         Question::Quit if yes => self.stop_runs(),
                         Question::Paste { block, bytes, .. } if yes => {
                             if let Some(run) = self.ran.get(&block).and_then(|ran| ran.run.as_ref())
@@ -907,22 +911,46 @@ impl App {
         if view::too_small(size) {
             return None;
         }
+        let at = ratatui::layout::Position::new(mouse.column, mouse.row);
         if self.question.is_some() {
+            let yes = self.view.hit(at, size) == view::Hit::Button(view::Button::Yes);
             return match mouse.kind {
+                MouseEventKind::Down(_) if yes => self.handle(&press(KeyCode::Char('y')), size),
                 MouseEventKind::Down(_) => self.handle(&press(KeyCode::Char('n')), size),
                 _ => None,
             };
         }
         match mouse.kind {
-            MouseEventKind::Down(MouseButton::Left) => {
-                let at = ratatui::layout::Position::new(mouse.column, mouse.row);
-                self.tap(self.view.hit(at, size), Instant::now(), size)
-            }
+            MouseEventKind::Down(MouseButton::Left) => match self.view.hit(at, size) {
+                view::Hit::Button(button) => {
+                    self.last_tap = None;
+                    return self.button(button, size);
+                }
+                hit => self.tap(hit, Instant::now(), size),
+            },
             MouseEventKind::ScrollUp => self.wheel(-1, size),
             MouseEventKind::ScrollDown => self.wheel(1, size),
             _ => {}
         }
         None
+    }
+
+    /// A tap on a button of the bar does what its key does (spec 7.5). Quit
+    /// always asks: a stray tap must not end the session.
+    fn button(&mut self, button: view::Button, size: Size) -> Option<Exit> {
+        let key = match button {
+            view::Button::Run => KeyCode::Enter,
+            view::Button::Input => KeyCode::Char('i'),
+            view::Button::Output => KeyCode::Char('o'),
+            view::Button::Yes => KeyCode::Char('y'),
+            view::Button::No => KeyCode::Char('n'),
+            view::Button::Back => return self.handle(&ctrl_o(), size),
+            view::Button::Quit => {
+                self.ask(Question::Quit);
+                return None;
+            }
+        };
+        self.handle(&press(key), size)
     }
 
     /// A tap on `hit`, at `now`. In the document view, a tap on a block
@@ -949,7 +977,8 @@ impl App {
                 }
             }
             view::Hit::Sidebar(i) => self.view.select(i, size),
-            view::Hit::Nothing => {}
+            // `mouse` takes the taps on the buttons.
+            view::Hit::Button(_) | view::Hit::Nothing => {}
         }
     }
 
@@ -1148,6 +1177,7 @@ impl App {
         match question {
             Question::Rerun(i) => format!("Re-run {}?", self.view.doc.label(*i)),
             Question::Quit => match self.runs().count() {
+                0 => "Quit?".into(),
                 1 => "1 block running. Stop it and quit?".into(),
                 n => format!("{n} blocks running. Stop them and quit?"),
             },
@@ -1681,6 +1711,10 @@ fn toast_command(herdr: &Path, label: &str) -> std::process::Command {
 /// The press of a key with no modifier.
 fn press(code: KeyCode) -> Event {
     Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+fn ctrl_o() -> Event {
+    Event::Key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL))
 }
 
 /// Whether an event is a tap, a press of a mouse button (spec 7.5).
@@ -3648,5 +3682,68 @@ read
         app.handle(&mouse(MouseEventKind::ScrollUp, 20, 5), SIZE);
         app.handle(&mouse(MouseEventKind::ScrollDown, 20, 5), SIZE);
         assert_eq!(full(&app).scroll, 1);
+    }
+
+    /// An app in touch mode. At 80 by 24, the button bar takes the rows 21
+    /// to 23, and the first and the last button reach the edges.
+    fn touch_app(markdown: &str, tmp: &Path) -> App {
+        let mut app = app(markdown, tmp);
+        app.view.touch = true;
+        app
+    }
+
+    fn tap_at(app: &mut App, column: u16, row: u16) -> Option<Exit> {
+        app.handle(&mouse(TAP, column, row), SIZE)
+    }
+
+    #[test]
+    fn the_buttons_do_what_their_keys_do() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = touch_app("```bash [name:a]\nread\n```\n", tmp.path());
+        // Run, then Input.
+        tap_at(&mut app, 0, 22);
+        assert!(running(&app));
+        tap_at(&mut app, 25, 22);
+        assert_eq!(app.view.mode, view::Mode::Input(0));
+        // Back.
+        tap_at(&mut app, 40, 22);
+        assert_eq!(app.view.mode, view::Mode::Normal);
+        // Output, then Back.
+        tap_at(&mut app, 45, 22);
+        assert!(matches!(app.view.mode, view::Mode::Full(_)));
+        tap_at(&mut app, 40, 22);
+        assert_eq!(app.view.mode, view::Mode::Normal);
+        // Quit asks, and No ends the question.
+        tap_at(&mut app, 79, 22);
+        assert_eq!(app.question, Some(Question::Quit));
+        tap_at(&mut app, 79, 22);
+        assert!(app.question.is_none() && running(&app));
+        app.ran[&0].run.as_ref().unwrap().write(b"\n");
+        read_until(&mut app, SIZE, |app| !running(app));
+    }
+
+    #[test]
+    fn the_quit_button_asks_even_without_runs_and_yes_quits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = touch_app("```bash\ntrue\n```\n", tmp.path());
+        assert_eq!(tap_at(&mut app, 79, 22), None);
+        assert_eq!(app.view.question.as_deref(), Some("Quit?"));
+        assert_eq!(tap_at(&mut app, 0, 22), Some(Exit::Quit));
+    }
+
+    #[test]
+    fn yes_answers_a_question_and_a_tap_elsewhere_says_no() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = touch_app("```bash\ntrue\n```\n", tmp.path());
+        enter(&mut app, SIZE);
+        read_until(&mut app, SIZE, |app| !running(app));
+        enter(&mut app, SIZE);
+        // The footer is no button.
+        tap_at(&mut app, 0, 20);
+        assert!(app.question.is_none() && !running(&app));
+        enter(&mut app, SIZE);
+        tap_at(&mut app, 0, 22);
+        assert!(app.question.is_none() && running(&app));
+        read_until(&mut app, SIZE, |app| !running(app));
     }
 }

@@ -138,7 +138,7 @@ No nesting depth can crash stepbook: it walks the document without recursion (up
 
 - **Sidebar:** one row per block, with a status glyph and the name. An unnamed block shows `#<n>`, where n is its position among all the blocks of the file, from 1. Its width, with its left border, is the longest name plus 4, between 12 and 30 columns. A longer name ends with `…`. The sidebar scrolls to keep the selected row visible, and it is hidden on terminals under 80 columns.
 - **Document view:** the rendered runbook, with 1 column of padding on each side: the rules under H1 and H2 touched the right border. The gutter of the selected block, and its `▶` and name in the sidebar, are bold blue. Bold cyan was close to the green of `✔` in themes that draw bold colors bright, such as Gruvbox.
-- **Footer:** the mode, then the keys that apply now: `i input` while the selected block runs, and `o output` once it has run. A notification or a question (7.4) shows in place of the keys, in every mode: writes to the log that fail say so at most once every 10 s (12.1). A notification lasts 3 seconds. `i`, and `o` on a running block, end the notification of the document view, such as `already running: i to type, o to view`, which would hide the keys that leave input mode and the full-screen view.
+- **Footer:** in touch mode, a bar of buttons comes under it (7.5). The footer shows the mode, then the keys that apply now: `i input` while the selected block runs, and `o output` once it has run. A notification or a question (7.4) shows in place of the keys, in every mode: writes to the log that fail say so at most once every 10 s (12.1). A notification lasts 3 seconds. `i`, and `o` on a running block, end the notification of the document view, such as `already running: i to type, o to view`, which would hide the keys that leave input mode and the full-screen view.
 - **Minimum size:** on a terminal smaller than 40 columns or 8 rows, stepbook shows only `Enlarge the terminal to at least 40 columns and 8 rows.`, and only the keys that quit work. A question (7.4) waits for a screen large enough to show it. The PTY of a block keeps its size until the screen is large enough again. Below that size, code under a list marker has no room, and the layout of a crafted file costs too much.
 
 ### 6.2 Block states
@@ -166,7 +166,7 @@ No nesting depth can crash stepbook: it walks the document without recursion (up
 - Each block that has run shows its output under the code. The output stays until the block runs again. Reloads do not clear it.
 - stepbook shows the last 15 rows of the block's terminal, scrollback included. Trailing empty rows are trimmed, except the cursor row while the block runs.
 - The output takes the column of the code, after the prefixes of the block. In the first column of the gutter, each output row has a dim, dashed `╎`, in the selection color on the selected block. A program cannot write to that column. So its output cannot pass for the info line or the code of a block in a list, whose rows have nothing there, or in a quote, whose rows have the solid `│` of the quote there.
-- PTY size: the columns of the block's code, which are the text width of the document view without the prefixes and the gutter of the block, by the terminal height minus 1. It follows terminal resizes.
+- PTY size: the columns of the block's code, which are the text width of the document view without the prefixes and the gutter of the block, by the terminal height minus 1, or minus 4 in touch mode (7.5). It follows terminal resizes.
 - Output keeps the colors of the program, 256 colors and RGB included, as in a terminal.
 - Scrollback keeps 5,000 lines per run.
 - If the vt100 screen fails on the output of a run, the output so far is lost, and a row of the output says so. stepbook and the other runs go on.
@@ -247,7 +247,7 @@ A paste does nothing in the document view: a line feed in it would run the selec
 | Other keys | Go to the program (input mode) | `↑`/`k` and `↓`/`j` scroll the scrollback by a line, `PageUp`/`PageDown` by a page, `Home`/`End` to its start or its end. `o`, `q`, `Esc` and `ctrl-c` go back. |
 
 - The view shows only the terminal of the block, then the footer, with the mode and the name of the block. While the block runs, the mode is `INPUT`. After the run, it is `OUTPUT`, and the view starts at the end of the output.
-- While the view is open, the PTY of a running block takes the screen without the footer. It gets its document size back when the view closes. After the run, the view does not change the size of the terminal of the block: a resize would cut its lines.
+- While the view is open, the PTY of a running block takes the screen without the footer, and without the button bar of touch mode (7.5). It gets its document size back when the view closes. After the run, the view does not change the size of the terminal of the block: a resize would cut its lines.
 
 ### 7.4 Confirmation dialogs
 
@@ -265,6 +265,18 @@ A question shows in the footer, in place of the keys, so that it hides no part o
 - While a question shows, a tap answers no, and the wheel does nothing: `y` shows the selected block before it runs the block of the question (7.4), so the selection must not move.
 - In the document view, a turn of the wheel scrolls by one row. Termux sends a turn for each row that the finger moves. If the view no longer shows the info line or the code of the selected block, the selection moves to the first block whose info line is in view, else to the first block in view. In input mode, the selection stays: it is the block that takes the keys.
 - In the full-screen view after the run, a turn of the wheel scrolls the output by one line. While a running program is on the alternate screen, a turn sends `↑` or `↓` to it, as a terminal does without mouse reporting, so that less and htop scroll. On the main screen, a turn does nothing.
+
+Under the footer, a bar of boxed buttons, 3 rows tall, takes the width of the screen: a row of the terminal is about 3 mm tall on a phone, too small for a finger. A tap on a button does what its key does. Within a mode, a button keeps its place, and a button that does not apply shows dim.
+
+| Mode | Buttons |
+|---|---|
+| Document view | `Run` (`Enter`), `Input` (`i`), `Output` (`o`), `Quit` |
+| Input mode, full-screen view | `Back` (`ctrl-o`) |
+| Question (7.4) | `Yes` (`y`), `No` (`n`) |
+
+- `Quit` always asks, with `Quit?` if no block runs: a stray tap must not end the session.
+- In the document view, the footer shows the label of the selected block in place of the keys: the buttons act on that block.
+- No button reloads the file: the watcher does it (10), and `ctrl-r` stays.
 
 ## 8. Running blocks
 
@@ -694,3 +706,4 @@ This spec is the source of truth. A change of decision updates it in the same co
 | A block waits for input when its terminal has the echo off, and the line mode or the signal keys on (6.2). This replaces the rule of the echo off and the signal keys on: glibc's `getpass`, which mount.cifs and mkpasswd use, turns the signal keys off and keeps the line mode, so that rule missed it. A raw terminal turns both off. The review loop found it | 2026-11-19 |
 | `--touch` turns on touch mode (7.5), at Kamal's choice: on a phone, the keys of stepbook are slow to type. A tap selects a block, and a double tap runs it, with the rule of `Enter`. stepbook takes the mouse only in this mode: in the default mode, the terminal keeps its own selection (6.4) | 2026-11-30 |
 | In touch mode, the first tap does not scroll, and a turn of the wheel scrolls by one row; the selection follows only when its block leaves the view (7.5): the second tap of a double tap must land on the same block, and a selection that moved at each row would be hard to follow | 2026-11-30 |
+| In touch mode, a bar of boxed buttons, 3 rows tall, comes under the footer, at Kamal's choice: a row of the terminal is about 3 mm tall on a phone. A button keeps its place within a mode, and shows dim when it does not apply: a bar that changed its buttons with the state of the block would move them under the finger. The `Quit` button always asks (7.5) | 2026-11-30 |
