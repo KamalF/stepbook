@@ -847,6 +847,22 @@ impl View {
         }
     }
 
+    /// The block that each row of the screen shows in the document view,
+    /// as `hit` finds it.
+    pub fn row_blocks(&self, size: Size) -> Vec<Option<usize>> {
+        let mut rows = vec![None; usize::from(size.height)];
+        if too_small(size) || matches!(self.mode, Mode::Full(_)) {
+            return rows;
+        }
+        let (shown, text, scroll) = self.shown(screen(size));
+        for (y, row) in (text.y..text.bottom()).zip(scroll..shown.len()) {
+            if let Row::Info(i, _) | Row::Code(i, _) | Row::Output(i, _) = shown.row(row) {
+                rows[usize::from(y)] = Some(i);
+            }
+        }
+        rows
+    }
+
     /// Moves the selection by `step` blocks, and scrolls to show it.
     pub fn select_by(&mut self, step: isize, size: Size) {
         if let Some(i) = self.selected {

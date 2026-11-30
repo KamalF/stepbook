@@ -609,6 +609,15 @@ struct App {
     /// A pause of the keys started, and lasts until 1 s after the frame
     /// that shows it leaves stepbook.
     pause_pending: bool,
+    /// When the last tap came, on anything: the tap after two taps that
+    /// came at once is no second tap (spec 7.5).
+    tapped: Option<Instant>,
+    /// For each row of the screen, the block that the last frame showed
+    /// there, and when the frame that last changed that block left
+    /// stepbook, or none until it does: output and reloads move the rows,
+    /// and a tap aimed at the block before would hit another one (spec
+    /// 7.5).
+    rows: Vec<(Option<usize>, Option<Instant>)>,
     notice_until: Option<Instant>,
     /// Until when keys do nothing: see `PAUSE`.
     paused_until: Option<Instant>,
@@ -707,6 +716,8 @@ impl App {
             resized: Instant::now().checked_sub(PAUSE),
             bar_changed: Instant::now().checked_sub(PAUSE),
             pause_pending: false,
+            tapped: None,
+            rows: Vec::new(),
             notice_until: None,
             paused_until: None,
             stopping: None,
@@ -796,13 +807,24 @@ impl App {
     }
 
     /// When the loop must wake up with no event: at the end of the
-    /// notification, at the end of the pause of the keys, and when the
-    /// runs that stop get SIGKILL.
+    /// notification, and when the runs that stop get SIGKILL.
     fn deadline(&self) -> Option<Instant> {
         [self.notice_until, self.stopping]
             .into_iter()
             .flatten()
             .min()
+    }
+
+    /// The frame of now shows the screen of `size`: the rows whose block
+    /// changed wait for `shown` to start their guard.
+    fn drawn(&mut self, size: Size) {
+        let blocks = self.view.row_blocks(size);
+        self.rows.resize(blocks.len(), (None, None));
+        for (row, block) in self.rows.iter_mut().zip(blocks) {
+            if row.0 != block {
+                *row = (block, None);
+            }
+        }
     }
 
     /// A frame that shows the state of now left stepbook `at` that time.
@@ -813,8 +835,14 @@ impl App {
         self.asked.get_or_insert(at);
         self.bar_changed.get_or_insert(at);
         self.resized.get_or_insert(at);
+        for (_, changed) in &mut self.rows {
+            changed.get_or_insert(at);
+        }
         if std::mem::take(&mut self.pause_pending) {
-            self.paused_until = Some(at + PAUSE);
+            let until = at + PAUSE;
+            self.paused_until = Some(until);
+            // The footer says so until the end (spec 7.2).
+            self.notice_until = self.notice_until.map(|notice| notice.max(until));
         }
     }
 
@@ -1000,7 +1028,13 @@ impl App {
         match mouse.kind {
             MouseEventKind::Down(_) => {
                 let position = ratatui::layout::Position::new(mouse.column, mouse.row);
-                return self.tap(self.view.hit(position, size), at, size);
+                let row = self.rows.get(usize::from(mouse.row));
+                let moved = row.is_some_and(|(_, changed)| within(*changed, at, PAUSE));
+                let hit = match self.view.hit(position, size) {
+                    view::Hit::Block(_) if moved => view::Hit::Nothing,
+                    hit => hit,
+                };
+                return self.tap(hit, at, size);
             }
             MouseEventKind::ScrollUp if self.question.is_none() => self.wheel(true, size),
             MouseEventKind::ScrollDown if self.question.is_none() => self.wheel(false, size),
@@ -1055,35 +1089,35 @@ impl App {
     /// another button, such as Run in the place of No.
     fn tap_on(&mut self, hit: view::Hit, now: Instant, size: Size) -> Option<Exit> {
         let last = self.last_tap.take();
+        let since = |at: Instant| now.saturating_duration_since(at);
+        let burst = self
+            .tapped
+            .replace(now)
+            .is_some_and(|at| since(at) < TAP_GAP);
         // The keyboard of a phone resizes the terminal as it shows: a tap
         // aimed at the frame before would hit what the new frame put there.
-        if self.resized.is_none_or(|resized| now - resized < PAUSE) {
+        if within(self.resized, now, PAUSE) {
             return None;
         }
         match hit {
             // A tap that the user aimed at another button before the
             // question showed must not answer it.
-            view::Hit::Button(view::Button::Yes)
-                if self.asked.is_none_or(|asked| now - asked < PAUSE) => {}
-            view::Hit::Button(_)
-                if self
-                    .bar_changed
-                    .is_none_or(|changed| now - changed < DOUBLE_TAP) => {}
+            view::Hit::Button(view::Button::Yes) if within(self.asked, now, PAUSE) => {}
+            view::Hit::Button(_) if within(self.bar_changed, now, DOUBLE_TAP) => {}
             view::Hit::Button(button) => return self.button(button, now, size),
             _ if self.question.is_some() => {
                 return self.handle_at(&press(KeyCode::Char('n')), now, size);
             }
             _ if self.view.mode != view::Mode::Normal => {}
             view::Hit::Block(i) => {
-                let gap = last.filter(|&(j, _)| j == i).map(|(_, at)| now - at);
-                let double = gap.is_some_and(|gap| (TAP_GAP..DOUBLE_TAP).contains(&gap));
+                let first = last.filter(|&(j, _)| j == i).map(|(_, at)| at);
+                let double = !burst && first.is_some_and(|at| since(at) < DOUBLE_TAP);
                 if double && self.view.selected == Some(i) {
                     return self.handle_at(&press(KeyCode::Enter), now, size);
                 }
                 self.view.selected = Some(i);
-                // After two taps that came at once, the next tap is no
-                // second tap either.
-                let burst = gap.is_some_and(|gap| gap < TAP_GAP);
+                // After two taps that came at once, on any block, the next
+                // tap is no second tap either.
                 self.last_tap = (!burst).then_some((i, now));
             }
             view::Hit::Sidebar(i) => self.view.select(i, size),
@@ -1840,6 +1874,7 @@ fn event_loop(
         )?;
         terminal.swap_buffers();
         terminal.draw(|frame| app.view.draw(frame))?;
+        app.drawn(size);
         execute!(terminal.backend_mut(), EndSynchronizedUpdate)?;
         app.shown(Instant::now());
         if std::mem::take(&mut app.bell) {
@@ -1957,6 +1992,13 @@ fn toast_command(herdr: &Path, label: &str) -> std::process::Command {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     command
+}
+
+/// Whether `now` is less than `span` after `start`, or `start` is still to
+/// come (none, or later than `now`, as for an event that waited behind
+/// the frame that started a guard).
+fn within(start: Option<Instant>, now: Instant, span: Duration) -> bool {
+    start.is_none_or(|start| now.saturating_duration_since(start) < span)
 }
 
 /// The press of a key with no modifier.
@@ -4490,5 +4532,56 @@ seq 100
             SIZE,
         );
         assert!(app.question.is_none());
+    }
+
+    #[test]
+    fn a_tap_on_a_row_that_a_frame_just_moved_does_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = touch_app(TWO_BLOCKS, tmp.path());
+        let t = Instant::now();
+        app.drawn(SIZE);
+        app.shown(t - PAUSE);
+        // The output of block a grows: on row 5, `echo b` gives way to
+        // that output, under a finger aimed at b.
+        let rows = term::Rows {
+            lines: vec![Line::raw("1"), Line::raw("2"), Line::raw("3")],
+            ..term::Rows::default()
+        };
+        app.view.set_output(0, rows, SIZE);
+        app.drawn(SIZE);
+        app.shown(t);
+        let ms = Duration::from_millis;
+        app.handle_at(&mouse(TAP, 20, 5), t + ms(100), SIZE);
+        app.handle_at(&mouse(TAP, 20, 5), t + ms(250), SIZE);
+        assert!(!running(&app));
+        // Row 2 still shows block a.
+        app.view.selected = Some(1);
+        app.handle_at(&mouse(TAP, 20, 2), t + ms(300), SIZE);
+        assert_eq!(app.view.selected, Some(0));
+        // A second later, row 5 takes taps again.
+        app.handle_at(&mouse(TAP, 20, 5), t + PAUSE, SIZE);
+        assert_eq!(app.view.selected, Some(0));
+        app.view.selected = Some(1);
+        app.handle_at(&mouse(TAP, 20, 5), t + PAUSE + ms(100), SIZE);
+        assert_eq!(app.view.selected, Some(0));
+    }
+
+    #[test]
+    fn the_tap_after_a_burst_on_any_block_is_no_second_tap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = touch_app(TWO_BLOCKS, tmp.path());
+        let ms = Duration::from_millis;
+        let t = Instant::now();
+        // Three taps at once, then one more.
+        app.tap(view::Hit::Block(1), t, SIZE);
+        app.tap(view::Hit::Block(1), t + ms(5), SIZE);
+        app.tap(view::Hit::Block(1), t + ms(10), SIZE);
+        app.tap(view::Hit::Block(1), t + ms(200), SIZE);
+        // Two taps on two blocks at once, then one more.
+        let t = t + Duration::from_secs(1);
+        app.tap(view::Hit::Block(0), t, SIZE);
+        app.tap(view::Hit::Block(1), t + ms(10), SIZE);
+        app.tap(view::Hit::Block(1), t + ms(110), SIZE);
+        assert!(!running(&app));
     }
 }
