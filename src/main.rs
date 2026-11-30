@@ -824,6 +824,11 @@ impl App {
     /// The frame of now shows the screen of `size`: the rows whose block
     /// changed wait for `shown` to start their guard.
     fn drawn(&mut self, size: Size) {
+        // The full-screen view shows no row of the document: the rows
+        // compare with the last frame of the document.
+        if let view::Mode::Full(_) = self.view.mode {
+            return;
+        }
         let blocks = self.view.row_blocks(size);
         self.rows.resize(blocks.len(), (None, None));
         for (row, block) in self.rows.iter_mut().zip(blocks) {
@@ -4787,5 +4792,29 @@ seq 100
             SIZE,
         );
         assert!(!running(&app));
+    }
+
+    #[test]
+    fn the_full_screen_view_moves_no_row_of_the_document() {
+        let tmp = tempfile::tempdir().unwrap();
+        let t = Instant::now();
+        let mut app = seen_app(TWO_BLOCKS, tmp.path(), t);
+        // Output, then Back: the document shows as before.
+        app.view.mode = view::Mode::Full(view::Full {
+            block: 0,
+            rows: term::Rows::default(),
+            scroll: 0,
+            back: None,
+        });
+        app.drawn(SIZE);
+        app.shown(t);
+        app.view.mode = view::Mode::Normal;
+        app.drawn(SIZE);
+        app.shown(t + Duration::from_millis(100));
+        app.handle_at(&mouse(TAP, 20, 5), t + Duration::from_millis(300), SIZE);
+        assert_eq!(
+            (app.view.selected, app.view.notice.as_deref()),
+            (Some(1), None)
+        );
     }
 }

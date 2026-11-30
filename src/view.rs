@@ -848,10 +848,10 @@ impl View {
     }
 
     /// The block that each row of the screen shows in the document view,
-    /// as `hit` finds it.
+    /// as `hit` finds it there.
     pub fn row_blocks(&self, size: Size) -> Vec<Option<usize>> {
         let mut rows = vec![None; usize::from(size.height)];
-        if too_small(size) || matches!(self.mode, Mode::Full(_)) {
+        if too_small(size) {
             return rows;
         }
         let (shown, text, scroll) = self.shown(screen(size));
