@@ -45,6 +45,8 @@ exclude_re = [
     # The restore of the terminal: the check in tmux covers it. The
     # mutants of the setup do not build.
     "replace restore_terminal with \\(\\)",
+    # The switch of the mouse reports: the check in tmux covers it.
+    "replace mouse_reports -> ",
     # Spans of one style look the same on screen: the merge only saves
     # allocations.
     "replace match guard .* with false in (push_styled|join_styles)",

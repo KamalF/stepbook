@@ -160,7 +160,10 @@ ssh -t myhost stepbook --touch runbook.md
 
 In touch mode, stepbook takes the mouse: your terminal sends it the taps. To
 select text, use the way around mouse reporting that your terminal gives,
-such as shift and drag in many desktop terminals.
+such as shift and drag in many desktop terminals. While the keyboard of the
+phone is down, a tap on `Input`, `Type`, or `Output` on a running block gives
+the mouse back to the terminal until the keyboard shows: the next tap opens
+it.
 
 If the SSH connection drops, stepbook cannot restore your terminal app, which
 then still sends the taps as mouse sequences: run `reset` there.

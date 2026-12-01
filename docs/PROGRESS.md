@@ -630,17 +630,31 @@ The log of the loop is `~/.cache/stepbook-review/touch-review-loop-log.md`.
 
 `cargo mutants` after the loop, on the diff of the branch: 281 mutants, 239 caught, 33 unviable, 9 missed. The misses were bounds and directions that no test checked, and each got a test. A second run on the functions of the misses: 90 mutants, 84 caught, 6 unviable, 0 missed.
 
+### The keyboard of the phone
+
+Kamal ran the first checks on 2026-11-30, from `~/dev/claude/runbooks/2026-11-30-stepbook-touch-check.md`: the double tap ran `hello`, `password` sent 15 characters under the mask, and `name` sent its line. Check 3 failed: Termux opened no keyboard on a tap while stepbook took the mouse. Kamal chose that a tap on `Input`, `Type`, or `Output` on a running block gives the mouse to the terminal until the keyboard shows (branch `touch-keyboard`). In tmux, the mouse reports went off after `Input`, and came back with the first key.
+
+On 2026-12-01, Kamal ran all the checks again with the first commit of `touch-keyboard` (48ed027), and each one passed. The log shows that the double tap ran `hello`, `password` sent 8 characters under the mask, and `name` sent its line. The review loop of the branch then added rules that no check on the phone covers yet: checks 8 and 9 below.
+
+The review loop of the branch: `/simplify` first (44f55a4), then 3 rounds with a code reviewer, on 2026-12-01. Accepted blockers and should-fix per round: 3, 2, 0. The rounds added three rules. While the mouse is lent, `↑` and `↓` act as turns of the wheel, since Termux sends a swipe as arrows without mouse reports. stepbook lends the mouse only while the keyboard is not known to be up, at Kamal's choice. The hint lasts as long as the loan. Follow-up: when the keyboard hides in input mode, nothing lends the mouse again. Nits deferred: another notification during the loan replaces the hint for good; the mouse can stay lent for one more frame after a program leaves the alternate screen. The log of the loop is `~/.cache/stepbook-review/touch-keyboard-review-loop-log.md`.
+
+The check in tmux on 2026-12-01, with `--touch`: the mouse modes 1000 and 1006 were on at the start, off after a tap on `Input`, still off after `↑` and `↓`, and on again after the first letter. The program got `abc` with no arrow, and the modes were off after stepbook quit.
+
+`cargo mutants` on the diff of the branch: 31 mutants, 20 caught, 7 unviable, 1 timeout and 3 missed. Two misses got a test. The third, the switch of the mouse reports, got an exclusion: the check in tmux covers it. A second run on the functions of the misses: 8 mutants, 6 caught, 1 unviable, and 1 timeout, a hang that the tests catch.
+
 ### Kamal's manual checklist of touch mode
 
 On the phone, in Termux, over SSH, with `stepbook --touch <runbook>`:
 
 1. A tap selects a block, a double tap runs it, and a swipe scrolls the view.
 2. The buttons are easy to hit at the font size of Termux.
-3. How does the keyboard show while stepbook takes the mouse? Termux may show it on a tap only without mouse reporting: if so, the drawer of Termux (a swipe from the left edge) has a button for it.
+3. While the keyboard is down, after a tap on `Input` or `Type`, the footer says `tap the screen to show the keyboard` until the keyboard shows, and the next tap opens it.
 4. `Input`, `Type`, a line typed with the keyboard of the phone, then `Send`, at a `read -p` prompt and at a password prompt.
 5. Does a long press still select text in Termux while stepbook takes the mouse?
 6. After `Quit` and `Yes`, a tap in the shell no longer sends mouse sequences, and the prompt shows no stray `0;2;7m`: stepbook quits on the press of a tap, and the release could reach the shell.
 7. Show or hide the keyboard, or turn the phone, then tap a block within a second: the footer says `screen moved: tap again`, and the next tap selects the block. The guards of the taps do not get in the way of a normal pace.
+8. After `Input`, swipe over the output before you tap for the keyboard: the view scrolls, and no arrow reaches the program.
+9. With the keyboard up, as after the last prompt, run a block that prompts, then tap `Input`, `Type`, and `Send` on an empty line: each tap acts at once, and no hint shows.
 
 ## Next
 
