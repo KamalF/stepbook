@@ -667,6 +667,12 @@ On the phone, in Termux, over SSH, with `stepbook --touch <runbook>`:
 3. Kamal tags `v0.3.0`, and the release workflow builds the archives.
 4. Checks: both archives pass the attestation check, mise installs 0.3.0 and it prints `stepbook 0.3.0`, crates.io has 0.3.0.
 
+Kamal ran the release on 2026-12-01, from `~/dev/claude/runbooks/2026-12-01-stepbook-release-0.3.0.md`. Each block ended with rc=0:
+
+- CI passed on the branch, then `cargo publish` put stepbook 0.3.0 on crates.io: 14 files. A first run of `publish` came while CI still ran on the branch: the block stopped at its check of CI, and published nothing.
+- CI passed on `main` (c36835a), then the tag `v0.3.0` started the release workflow: both musl builds took about 3 minutes. The release is immutable, and its notes come from `CHANGELOG.md`.
+- Both archives pass the attestation check. `mise use -g github:KamalF/stepbook@0.3.0` installed a static, stripped binary that prints `stepbook 0.3.0`, and pins 0.3.0 in Kamal's global mise config.
+
 ## Next
 
 v1 is done. What comes next is Kamal's choice: the ideas of spec 17, the follow-ups of milestone 5 (two of them are choices for Kamal), and the open points below.
