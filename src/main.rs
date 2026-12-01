@@ -913,11 +913,15 @@ impl App {
     /// that the loop takes the event: a frame can hold the loop, as when a
     /// slow link fills the terminal (spec 7.5).
     fn handle_at(&mut self, event: &Event, at: Instant, size: Size) -> Option<Exit> {
-        // The keyboard shows: Termux resizes the terminal for it, and the
-        // keys come.
-        let keyboard = matches!(event, Event::Key(_) | Event::Paste(_) | Event::Resize(..));
-        if self.mouse_lent && keyboard {
-            self.take_mouse();
+        if self.mouse_lent {
+            if let Some(turn) = swipe_turn(event) {
+                return self.handle_at(&turn, at, size);
+            }
+            // The keyboard shows: Termux resizes the terminal for it, and
+            // the keys come.
+            if matches!(event, Event::Key(_) | Event::Paste(_) | Event::Resize(..)) {
+                self.take_mouse();
+            }
         }
         if let Event::Resize(..) = event {
             self.reshaped = None;
@@ -2069,6 +2073,27 @@ fn event_loop(
             frame.get_or_insert(Instant::now() + wait);
         }
     }
+}
+
+/// The turn of the wheel that an `↑` or a `↓` stands for while stepbook
+/// lends the mouse: Termux then sends a swipe on the alternate screen as
+/// these keys (spec 7.5).
+fn swipe_turn(event: &Event) -> Option<Event> {
+    let Event::Key(key) = event else {
+        return None;
+    };
+    let kind = match key.code {
+        KeyCode::Up => MouseEventKind::ScrollUp,
+        KeyCode::Down => MouseEventKind::ScrollDown,
+        _ => return None,
+    };
+    let plain = key.modifiers.is_empty() && key.kind != KeyEventKind::Release;
+    plain.then_some(Event::Mouse(MouseEvent {
+        kind,
+        column: 0,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    }))
 }
 
 /// How long the events after `event` can join the frame that it starts:
@@ -4962,11 +4987,38 @@ seq 100
         app.handle(&ctrl('o'), SIZE);
         app.refresh(SIZE);
         assert!(!app.mouse_lent);
+        // Output on the running block lends it too.
+        tap_at(&mut app, 45, 22);
+        assert!(matches!(app.view.mode, view::Mode::Full(_)) && app.mouse_lent);
+        app.handle(&ctrl('o'), SIZE);
+        app.refresh(SIZE);
+        assert!(!app.mouse_lent);
         // Output on a block that does not run sends no key to a program.
         app.ran[&0].run.as_ref().unwrap().write(b"\n");
         read_until(&mut app, SIZE, |app| !running(app));
         app.paused_until = None;
         tap_at(&mut app, 45, 22);
         assert!(matches!(app.view.mode, view::Mode::Full(_)) && !app.mouse_lent);
+    }
+
+    #[test]
+    fn a_swipe_while_the_mouse_is_lent_sends_no_arrow_to_the_program() {
+        let tmp = tempfile::tempdir().unwrap();
+        let block = "```bash\nIFS= read -r line\nprintf 'got:%q\\n' \"$line\"\n```\n";
+        let mut app = touch_app(block, tmp.path());
+        tap_at(&mut app, 0, 22);
+        tap_at(&mut app, 25, 22);
+        assert!(app.mouse_lent);
+        // Termux sends a swipe as arrows: they scroll, and the keyboard
+        // is still down.
+        key(&mut app, KeyCode::Up);
+        key(&mut app, KeyCode::Down);
+        assert!(app.mouse_lent);
+        for c in "john".chars() {
+            key(&mut app, KeyCode::Char(c));
+        }
+        key(&mut app, KeyCode::Enter);
+        read_until(&mut app, SIZE, |app| !running(app));
+        assert!(output(&app, 0).ends_with("got:john"), "{}", output(&app, 0));
     }
 }
