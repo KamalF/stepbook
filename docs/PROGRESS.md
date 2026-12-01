@@ -684,6 +684,8 @@ On 2026-12-01, Kamal asked to install stepbook on kamai, and to give its master 
 
 Step 1 is done (3b3b769, 3d0be5c). The review loop converged in one round, with a code reviewer and a security reviewer: 8 nits, and no blocker or should-fix. Deferred: the error of a log that does not open still advises `--no-log`, which `--shared-log` refuses; the usage line `[--log PATH | --no-log] [--shared-log]` suggests that `--no-log` and `--shared-log` go together; with `--log` into a directory that a group can write, a file of the user renamed to the log gets 0640. `cargo mutants` on the diff: 5 mutants, 2 caught, 3 unviable. The log of the loop is `~/.cache/stepbook-review/log-group-review-loop-log.md`.
 
+Steps 3 and 4 are done. Kamal deployed anai 976245e on kamai on 2026-12-01, from `~/dev/claude/runbooks/2026-12-01-anai-runbooks-deploy.md`: stepbook 0.4.0 is in `/usr/local/bin`, `/srv/anai/runbooks` belongs to `root:anai-runbooks` with mode 3770, and the master has the skill `runbook`. The master session got the group only after a restart of the systemd user manager of `master`: herdr and the sessions inherit its groups, and it had run since Nov 2. anai 71db32e says so in its `docs/runbooks.md`.
+
 ## Release 0.4.0
 
 0.4.0 carries `--shared-log`, for the runbooks of the master session on kamai. The order is that of 0.3.0, with its runbook as a model, and the `publish` block runs only after `push-branch` ends.
