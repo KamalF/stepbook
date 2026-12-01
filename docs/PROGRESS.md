@@ -658,11 +658,20 @@ On the phone, in Termux, over SSH, with `stepbook --touch <runbook>`:
 8. After `Input`, swipe over the output before you tap for the keyboard: the view scrolls, and no arrow reaches the program.
 9. With the keyboard up, as after the last prompt, run a block that prompts, then tap `Input`, `Type`, and `Send` on an empty line: each tap acts at once, and no hint shows.
 
+## Release 0.3.0
+
+0.3.0 carries touch mode, with the keyboard of the phone. It is a new feature, so the minor version goes up. The order is that of spec 14.4, with the 0.2.0 runbook as a model:
+
+1. The branch `release-0.3.0`: the version, `CHANGELOG.md` and this section. CI passes on it once Kamal pushes it, then Claude merges it into `main`.
+2. Kamal publishes the crate from `main`, pushes `main`, and waits for CI.
+3. Kamal tags `v0.3.0`, and the release workflow builds the archives.
+4. Checks: both archives pass the attestation check, mise installs 0.3.0 and it prints `stepbook 0.3.0`, crates.io has 0.3.0.
+
 ## Next
 
 v1 is done. What comes next is Kamal's choice: the ideas of spec 17, the follow-ups of milestone 5 (two of them are choices for Kamal), and the open points below.
 
-1. After 2026-11-20, `mise use -g github:KamalF/stepbook@latest`, if Kamal wants mise to follow new releases: the release of 0.2.0 pins 0.2.0 in his global config.
+1. After 2026-12-02, `mise use -g github:KamalF/stepbook@latest`, if Kamal wants mise to follow new releases: the release of 0.3.0 pins 0.3.0 in his global config.
 2. The removal of the upmd left outside the mise config, if Kamal wants it: `cargo uninstall upmd`, `mise uninstall github:rezigned/upmd`.
 
 ## Open points

@@ -2,7 +2,7 @@
 
 <!-- One line per item: the release notes on GitHub keep each line break. -->
 
-## Unreleased
+## 0.3.0 - 2026-12-01
 
 ### Added
 
