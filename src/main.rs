@@ -1152,6 +1152,8 @@ impl App {
         }
         self.mouse_lent = true;
         self.notify(KEYBOARD.into());
+        // It lasts as long as the loan: until then, the bar takes no tap.
+        self.notice_until = None;
     }
 
     /// Takes the mouse back.
@@ -2071,7 +2073,7 @@ fn event_loop(
                         waiting = Some((event, at));
                         break;
                     }
-                    let Some(wait) = frame_wait(&event) else {
+                    let Some(wait) = frame_wait(&event, app.mouse_lent) else {
                         continue;
                     };
                     if let Some(exit) = app.handle_at(&event, at, size) {
@@ -2127,10 +2129,12 @@ fn swipe_turn(event: &Event) -> Option<Event> {
 
 /// How long the events after `event` can join the frame that it starts:
 /// none after a key or a tap; `FRAME` after a turn of the wheel, as after
-/// output, since a swipe sends a burst of them. A release or a move of the
-/// mouse changes nothing, and starts no frame (spec 7.5).
-fn frame_wait(event: &Event) -> Option<Duration> {
-    match event {
+/// output, since a swipe sends a burst of them. While the mouse is `lent`,
+/// the arrows of a swipe are its turns. A release or a move of the mouse
+/// changes nothing, and starts no frame (spec 7.5).
+fn frame_wait(event: &Event, lent: bool) -> Option<Duration> {
+    let turn = lent.then(|| swipe_turn(event)).flatten();
+    match turn.as_ref().unwrap_or(event) {
         Event::Mouse(mouse) => match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => Some(FRAME),
             MouseEventKind::Down(_) => Some(Duration::ZERO),
@@ -4405,13 +4409,19 @@ seq 100
 
     #[test]
     fn a_turn_of_the_wheel_shares_its_frame_and_a_release_starts_none() {
-        let wait = |kind| frame_wait(&mouse(kind, 0, 0));
+        let wait = |kind| frame_wait(&mouse(kind, 0, 0), false);
         assert_eq!(wait(MouseEventKind::ScrollDown), Some(FRAME));
         assert_eq!(wait(MouseEventKind::ScrollUp), Some(FRAME));
         assert_eq!(wait(TAP), Some(Duration::ZERO));
         assert_eq!(wait(MouseEventKind::Up(MouseButton::Left)), None);
         assert_eq!(wait(MouseEventKind::Moved), None);
-        assert_eq!(frame_wait(&press(KeyCode::Enter)), Some(Duration::ZERO));
+        assert_eq!(
+            frame_wait(&press(KeyCode::Enter), false),
+            Some(Duration::ZERO)
+        );
+        // While the mouse is lent, Termux sends a swipe as arrows.
+        assert_eq!(frame_wait(&press(KeyCode::Up), true), Some(FRAME));
+        assert_eq!(frame_wait(&press(KeyCode::Up), false), Some(Duration::ZERO));
     }
 
     #[test]
@@ -5005,7 +5015,9 @@ seq 100
         // Input: the next tap goes to the terminal, which opens its keyboard.
         tap_at(&mut app, 25, 22);
         assert!(app.mouse_lent);
+        // The notification lasts while the bar takes no tap.
         assert_eq!(app.view.notice.as_deref(), Some(KEYBOARD));
+        assert_eq!(app.notice_until, None);
         // The keyboard shows, and the terminal gets smaller.
         keyboard(&mut app, 14);
         assert!(!app.mouse_lent && app.view.notice.is_none());
