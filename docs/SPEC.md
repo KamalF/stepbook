@@ -41,7 +41,7 @@ Copy and paste go through the terminal. See 6.4.
 ## 4. Usage
 
 ```text
-stepbook [--touch] [--log PATH | --no-log] FILE
+stepbook [--touch] [--log PATH | --no-log] [--shared-log] FILE
 ```
 
 | Option | Effect |
@@ -49,6 +49,7 @@ stepbook [--touch] [--log PATH | --no-log] FILE
 | `FILE` | The Markdown runbook: a regular file of at most 1 MB, whose lines nest at most 1,000 levels. A level is a quote or list marker at the start of a line, or 2 columns of the whitespace at the start of the line, around the markers, with a tab as 4 columns. Required. |
 | `--log PATH`, `--log=PATH` | Log file. An empty PATH is an invalid argument. The default is `FILE` with its extension replaced by `.log`. If the log would be the runbook itself, such as for a FILE named `notes.log`, or a PATH that names FILE, through a link too, stepbook does not start: each run would append to the runbook. |
 | `--no-log` | Writes no log. |
+| `--shared-log` | Lets the group of the log read it: mode 0640, not 0600 (12.1). With `--no-log`, it is an invalid argument. |
 | `--touch` | Touch mode, for a phone (7.5): taps select and run the blocks. stepbook takes the mouse. |
 | `-h`, `--help` / `-V`, `--version` | Prints help or the version. |
 
@@ -443,7 +444,7 @@ Blocks are matched by key between the old and the new file. Among blocks with th
 
 ### 12.1 Format
 
-stepbook appends to the log file, which it creates with mode 0600. It opens the log at startup: if it cannot, it does not start. The log must be a regular file of the user, with no other hard link, and not a symbolic link, a dangling one included: a runbook from someone else can come with a `run.log` that links to `~/.ssh/authorized_keys` or `~/.bashrc`, and each run would append its output there. In a directory that other users can write, one of them could also make the log first, as their own file or as a FIFO, and read the output. A FIFO fails at once, with or without a reader. stepbook does not check the directory of the log: a user who can rename its entries, in a directory without the sticky bit, can replace the log after the start, but can replace the runbook there too, whose code the user runs. Each run writes one section:
+stepbook appends to the log file, which it creates with mode 0600. With `--shared-log`, stepbook sets the mode of the log to 0640, new or not: the users of its group can then read the output of the runs, such as an agent that wrote the runbook and follows it. A new log takes the group of its directory if the directory has the setgid bit, else the main group of the user. An existing log keeps its group, and the runs that it holds become readable too. If the log has an ACL, the users and groups that the ACL names can read it too. It opens the log at startup: if it cannot, it does not start. The log must be a regular file of the user, with no other hard link, and not a symbolic link, a dangling one included: a runbook from someone else can come with a `run.log` that links to `~/.ssh/authorized_keys` or `~/.bashrc`, and each run would append its output there. In a directory that other users can write, one of them could also make the log first, as their own file or as a FIFO, and read the output. A FIFO fails at once, with or without a reader. stepbook does not check the directory of the log: a user who can rename its entries, in a directory without the sticky bit, can replace the log after the start, but can replace the runbook there too, whose code the user runs. Each run writes one section:
 
 ```text
 === START restart 13:03:07Z
@@ -743,3 +744,4 @@ This spec is the source of truth. A change of decision updates it in the same co
 | In touch mode, while the mouse is lent, `↑` and `↓` act as turns of the wheel (7.5). The review loop found that a swipe before the tap that opens the keyboard sent arrows to the program: at a password prompt, they went into the password | 2026-12-01 |
 | In touch mode, stepbook lends the mouse only while the keyboard is not known to be up, and learns its state from keys and resizes (7.5), at Kamal's choice. The review loop found that with the keyboard up, as after the last prompt, a tap no longer reached stepbook: `Type`, `Send` and `Cancel` did nothing until a key | 2026-12-01 |
 | In touch mode, the notification `tap the screen to show the keyboard` lasts until stepbook takes the mouse back (7.5). The review loop found that it ended after 3 s, while the bar still took no tap | 2026-12-01 |
+| The option `--shared-log` gives the log mode 0640, new or not (4, 12.1), at Kamal's choice: on kamai, the master session writes runbooks that Kamal runs as `kamal`, and reads their logs through a group. A launcher that made the log first would have relied on an existing log that keeps its mode | 2026-12-01 |

@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Write;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
@@ -47,13 +47,14 @@ pub enum Message {
     },
 }
 
-/// Opens the log at `path` to append to it, and creates it with mode 0600
-/// (spec 12.1). The log must be a regular file of the user, not a link: a
-/// runbook from someone else can come with a `run.log` that links to
+/// Opens the log at `path` to append to it, and creates it with mode 0600.
+/// If `shared`, the log gets mode 0640, new or not (spec 12.1). The log
+/// must be a regular file of the user, not a link: a runbook from someone
+/// else can come with a `run.log` that links to
 /// `~/.ssh/authorized_keys`, and another user can make the log first in
 /// a directory that all can write. A FIFO fails at once, with no reader
 /// too.
-pub fn open(path: &Path) -> std::io::Result<File> {
+pub fn open(path: &Path, shared: bool) -> std::io::Result<File> {
     use rustix::fs::OFlags;
     let flags = (OFlags::NOFOLLOW | OFlags::NONBLOCK).bits();
     let file = (std::fs::OpenOptions::new().append(true).create(true))
@@ -76,6 +77,11 @@ pub fn open(path: &Path) -> std::io::Result<File> {
     // A hard link: the output would also land in a file of another name.
     if meta.nlink() != 1 {
         return Err(std::io::Error::other("it has other links"));
+    }
+    // On the file, not at its creation: the umask would take the bits of
+    // the group away.
+    if shared {
+        file.set_permissions(std::fs::Permissions::from_mode(0o640))?;
     }
     Ok(file)
 }
@@ -767,12 +773,11 @@ b3
 
     #[test]
     fn the_log_is_a_file_of_mode_0600_that_runs_append_to() {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("run.log");
         std::fs::write(&path, "old\n").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let (sender, thread) = spawn(open(&path).unwrap(), |error| panic!("{error}"));
+        let (sender, thread) = spawn(open(&path, false).unwrap(), |error| panic!("{error}"));
         let start = Message::Start {
             id: 1,
             name: "a".into(),
@@ -785,9 +790,23 @@ b3
         assert_eq!(text, "old\n=== START a 00:00:00Z\n");
         // A log that does not exist yet gets mode 0600.
         let new = tmp.path().join("new.log");
-        open(&new).unwrap();
+        open(&new, false).unwrap();
         let mode = std::fs::metadata(&new).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_shared_log_has_mode_0640_new_or_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let new = tmp.path().join("new.log");
+        open(&new, true).unwrap();
+        assert_eq!(mode(&new), 0o640);
+        let old = tmp.path().join("old.log");
+        std::fs::write(&old, "").unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o604)).unwrap();
+        open(&old, true).unwrap();
+        assert_eq!(mode(&old), 0o640);
     }
 
     #[test]
@@ -795,7 +814,7 @@ b3
         // The check of the owner needs a file of another user that the
         // user can write: the tests cannot make one.
         let tmp = tempfile::tempdir().unwrap();
-        let error = |path: &Path| open(path).unwrap_err().to_string();
+        let error = |path: &Path| open(path, false).unwrap_err().to_string();
         // A link, to a file or to nothing: the target stays as it was.
         let target = tmp.path().join("authorized_keys");
         let link = tmp.path().join("run.log");
@@ -811,11 +830,16 @@ b3
         std::fs::hard_link(&other, &hard).unwrap();
         assert_eq!(error(&hard), "it has other links");
         assert_eq!(std::fs::read_to_string(&other).unwrap(), "alias\n");
+        // A shared log never changes the mode of the target.
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(open(&hard, true).is_err());
+        let mode = std::fs::metadata(&other).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
         // A FIFO fails at once, with no reader.
         let fifo = tmp.path().join("fifo.log");
         let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
         rustix::fs::mknodat(rustix::fs::CWD, &fifo, rustix::fs::FileType::Fifo, mode, 0).unwrap();
-        assert!(open(&fifo).is_err());
+        assert!(open(&fifo, false).is_err());
         // And with a reader, which would read the output of the runs.
         let reader = (std::fs::OpenOptions::new().read(true))
             .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
