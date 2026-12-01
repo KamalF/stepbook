@@ -636,6 +636,12 @@ Kamal ran the first checks on 2026-11-30, from `~/dev/claude/runbooks/2026-11-30
 
 On 2026-12-01, Kamal ran all the checks again with the first commit of `touch-keyboard` (48ed027), and each one passed. The log shows that the double tap ran `hello`, `password` sent 8 characters under the mask, and `name` sent its line. The review loop of the branch then added rules that no check on the phone covers yet: checks 8 and 9 below.
 
+The review loop of the branch: `/simplify` first (44f55a4), then 3 rounds with a code reviewer, on 2026-12-01. Accepted blockers and should-fix per round: 3, 2, 0. The rounds added three rules. While the mouse is lent, `↑` and `↓` act as turns of the wheel, since Termux sends a swipe as arrows without mouse reports. stepbook lends the mouse only while the keyboard is not known to be up, at Kamal's choice. The hint lasts as long as the loan. Follow-up: when the keyboard hides in input mode, nothing lends the mouse again. Nits deferred: another notification during the loan replaces the hint for good; the mouse can stay lent for one more frame after a program leaves the alternate screen. The log of the loop is `~/.cache/stepbook-review/touch-keyboard-review-loop-log.md`.
+
+The check in tmux on 2026-12-01, with `--touch`: the mouse modes 1000 and 1006 were on at the start, off after a tap on `Input`, still off after `↑` and `↓`, and on again after the first letter. The program got `abc` with no arrow, and the modes were off after stepbook quit.
+
+`cargo mutants` on the diff of the branch: 31 mutants, 20 caught, 7 unviable, 1 timeout and 3 missed. Two misses got a test. The third, the switch of the mouse reports, got an exclusion: the check in tmux covers it. A second run on the functions of the misses: 8 mutants, 6 caught, 1 unviable, and 1 timeout, a hang that the tests catch.
+
 ### Kamal's manual checklist of touch mode
 
 On the phone, in Termux, over SSH, with `stepbook --touch <runbook>`:
