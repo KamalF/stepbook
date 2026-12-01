@@ -4422,6 +4422,9 @@ seq 100
         // While the mouse is lent, Termux sends a swipe as arrows.
         assert_eq!(frame_wait(&press(KeyCode::Up), true), Some(FRAME));
         assert_eq!(frame_wait(&press(KeyCode::Up), false), Some(Duration::ZERO));
+        // A swipe sends no shift.
+        let shift = Event::Key(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
+        assert_eq!(frame_wait(&shift, true), Some(Duration::ZERO));
     }
 
     #[test]
@@ -5018,6 +5021,8 @@ seq 100
         // The notification lasts while the bar takes no tap.
         assert_eq!(app.view.notice.as_deref(), Some(KEYBOARD));
         assert_eq!(app.notice_until, None);
+        app.refresh(SIZE);
+        assert!(app.mouse_lent);
         // The keyboard shows, and the terminal gets smaller.
         keyboard(&mut app, 14);
         assert!(!app.mouse_lent && app.view.notice.is_none());
