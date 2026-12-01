@@ -642,6 +642,8 @@ The check in tmux on 2026-12-01, with `--touch`: the mouse modes 1000 and 1006 w
 
 `cargo mutants` on the diff of the branch: 31 mutants, 20 caught, 7 unviable, 1 timeout and 3 missed. Two misses got a test. The third, the switch of the mouse reports, got an exclusion: the check in tmux covers it. A second run on the functions of the misses: 8 mutants, 6 caught, 1 unviable, and 1 timeout, a hang that the tests catch.
 
+On 2026-12-01, Kamal ran checks 3, 8 and 9 on the phone with 58231b8, from `~/dev/claude/runbooks/2026-12-01-stepbook-keyboard-check.md`, and each one passed. The log shows `got:word` after a swipe, with no arrow, and `got:''` after `Send` with the keyboard up. Kamal noted that the question of `Quit` shows `No`, `Yes`, `No`: spec 7.5 puts `No` at the places of `Run` and `Quit` on purpose.
+
 ### Kamal's manual checklist of touch mode
 
 On the phone, in Termux, over SSH, with `stepbook --touch <runbook>`:
