@@ -620,6 +620,13 @@ struct App {
     /// In touch mode, the terminal has the mouse, so that the next tap
     /// opens its keyboard (spec 7.5).
     mouse_lent: bool,
+    /// The size of the screen: that of the last resize, or that of the
+    /// first event before one.
+    screen: Option<Size>,
+    /// In touch mode, the keyboard of the phone is up, as a key that came
+    /// while the mouse was lent, or the last resize, shows. Unknown counts
+    /// as down (spec 7.5).
+    keyboard_up: bool,
     /// When the last tap came, on anything: the tap after two taps that
     /// came at once is no second tap (spec 7.5).
     tapped: Option<Instant>,
@@ -736,6 +743,8 @@ impl App {
             bar_changed: Instant::now().checked_sub(PAUSE),
             pause_pending: false,
             mouse_lent: false,
+            screen: None,
+            keyboard_up: false,
             tapped: None,
             rows: Vec::new(),
             notice_until: None,
@@ -913,14 +922,30 @@ impl App {
     /// that the loop takes the event: a frame can hold the loop, as when a
     /// slow link fills the terminal (spec 7.5).
     fn handle_at(&mut self, event: &Event, at: Instant, size: Size) -> Option<Exit> {
+        let before = *self.screen.get_or_insert(size);
+        if let Event::Resize(columns, rows) = *event {
+            self.screen = Some(Size::new(columns, rows));
+            // Termux keeps the width as its keyboard shows or hides. A turn
+            // of the phone changes it, and the keyboard is then unknown.
+            if columns != before.width {
+                self.keyboard_up = false;
+            } else if rows != before.height {
+                self.keyboard_up = rows < before.height;
+            }
+        }
         if self.mouse_lent {
             if let Some(turn) = swipe_turn(event) {
                 return self.handle_at(&turn, at, size);
             }
             // The keyboard shows: Termux resizes the terminal for it, and
             // the keys come.
-            if matches!(event, Event::Key(_) | Event::Paste(_) | Event::Resize(..)) {
-                self.take_mouse();
+            match event {
+                Event::Key(_) => {
+                    self.keyboard_up = true;
+                    self.take_mouse();
+                }
+                Event::Paste(_) | Event::Resize(..) => self.take_mouse(),
+                _ => {}
             }
         }
         if let Event::Resize(..) = event {
@@ -1119,8 +1144,12 @@ impl App {
 
     /// Gives the mouse to the terminal until the keyboard of the phone
     /// shows: Termux opens it on a tap only while no program takes the
-    /// mouse, and no sequence opens it (spec 7.5).
+    /// mouse, and no sequence opens it (spec 7.5). With the keyboard up,
+    /// such a tap only shows it again: the bar would take no tap.
     fn lend_mouse(&mut self) {
+        if self.keyboard_up {
+            return;
+        }
         self.mouse_lent = true;
         self.notify(KEYBOARD.into());
     }
@@ -4960,6 +4989,13 @@ seq 100
         assert_eq!(output(&app, 0), "ready\ny");
     }
 
+    /// The keyboard of the phone shows or hides: Termux gives the terminal
+    /// `rows`. The view keeps SIZE, so that the bar stays in place.
+    fn keyboard(app: &mut App, rows: u16) {
+        app.handle(&Event::Resize(SIZE.width, rows), SIZE);
+        app.reshaped = Instant::now().checked_sub(PAUSE);
+    }
+
     #[test]
     fn a_tap_that_sends_the_keys_to_a_program_lends_the_mouse_until_the_keyboard_shows() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4971,34 +5007,57 @@ seq 100
         assert!(app.mouse_lent);
         assert_eq!(app.view.notice.as_deref(), Some(KEYBOARD));
         // The keyboard shows, and the terminal gets smaller.
-        app.handle(&Event::Resize(80, 14), SIZE);
+        keyboard(&mut app, 14);
         assert!(!app.mouse_lent && app.view.notice.is_none());
-        // Type lends it too, and a key takes it back: the keyboard is up.
-        app.reshaped = Instant::now().checked_sub(PAUSE);
+        // It hides. Type lends the mouse too, and a paste takes it back.
+        keyboard(&mut app, 24);
         tap_at(&mut app, 79, 22);
         assert!(app.mouse_lent && app.view.line.is_some());
-        key(&mut app, KeyCode::Char('a'));
+        app.handle(&Event::Paste("a".into()), SIZE);
         assert!(!app.mouse_lent);
-        // The mouse comes back when the keys no longer go to the program.
-        // Cancel, then Type again.
+        // Cancel and leave. Output on the running block lends it too.
         tap_at(&mut app, 79, 22);
-        tap_at(&mut app, 79, 22);
-        assert!(app.mouse_lent);
         app.handle(&ctrl('o'), SIZE);
-        app.refresh(SIZE);
-        assert!(!app.mouse_lent);
-        // Output on the running block lends it too.
         tap_at(&mut app, 45, 22);
         assert!(matches!(app.view.mode, view::Mode::Full(_)) && app.mouse_lent);
-        app.handle(&ctrl('o'), SIZE);
+        // The mouse comes back when the keys no longer go to the program:
+        // here, the run ends.
+        app.ran[&0].run.as_ref().unwrap().write(b"\n");
+        read_until(&mut app, SIZE, |app| !running(app));
         app.refresh(SIZE);
         assert!(!app.mouse_lent);
         // Output on a block that does not run sends no key to a program.
-        app.ran[&0].run.as_ref().unwrap().write(b"\n");
-        read_until(&mut app, SIZE, |app| !running(app));
         app.paused_until = None;
+        app.handle(&ctrl('o'), SIZE);
         tap_at(&mut app, 45, 22);
         assert!(matches!(app.view.mode, view::Mode::Full(_)) && !app.mouse_lent);
+    }
+
+    #[test]
+    fn the_mouse_stays_with_stepbook_while_the_keyboard_is_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = touch_app("```bash\nread\n```\n", tmp.path());
+        tap_at(&mut app, 0, 22);
+        // The keyboard shows: a tap on the screen would not open it.
+        keyboard(&mut app, 14);
+        tap_at(&mut app, 25, 22);
+        assert!(matches!(app.view.mode, view::Mode::Input(_)) && !app.mouse_lent);
+        // It hides, so Type lends the mouse.
+        keyboard(&mut app, 24);
+        tap_at(&mut app, 79, 22);
+        assert!(app.mouse_lent);
+        // A key comes from the keyboard, which is up: after Cancel, Type
+        // keeps the mouse.
+        key(&mut app, KeyCode::Char('a'));
+        tap_at(&mut app, 79, 22);
+        tap_at(&mut app, 79, 22);
+        assert!(app.view.line.is_some() && !app.mouse_lent);
+        // The phone turns: the keyboard is unknown, and Type lends.
+        tap_at(&mut app, 79, 22);
+        app.handle(&Event::Resize(40, 24), SIZE);
+        app.reshaped = Instant::now().checked_sub(PAUSE);
+        tap_at(&mut app, 79, 22);
+        assert!(app.view.line.is_some() && app.mouse_lent);
     }
 
     #[test]
