@@ -333,10 +333,7 @@ fn set_up_terminal(workspace: &Path, touch: bool) -> std::io::Result<DefaultTerm
         )?;
         // Without --touch, a program before stepbook can have left the
         // reports on: they would take the selection of the terminal.
-        match touch {
-            true => stdout.write_all(MOUSE_ON)?,
-            false => execute!(stdout, DisableMouseCapture)?,
-        }
+        mouse_reports(&mut stdout, touch)?;
         Terminal::new(CrosstermBackend::new(stdout))
     };
     set_up().inspect_err(|_| restore_terminal())
@@ -349,8 +346,14 @@ fn set_up_terminal(workspace: &Path, touch: bool) -> std::io::Result<DefaultTerm
 /// each move of a mouse would wake stepbook for nothing.
 const MOUSE_ON: &[u8] = b"\x1b[?1000h\x1b[?1006h";
 
-/// Turns off the reports that `MOUSE_ON` turns on.
-const MOUSE_OFF: &[u8] = b"\x1b[?1000l\x1b[?1006l";
+/// Turns the reports of the mouse on or off.
+fn mouse_reports(out: &mut impl Write, on: bool) -> std::io::Result<()> {
+    match on {
+        true => out.write_all(MOUSE_ON)?,
+        false => queue!(out, DisableMouseCapture)?,
+    }
+    out.flush()
+}
 
 /// The input of the terminal, where crossterm reads the keys: stdin if it
 /// is a terminal, else /dev/tty.
@@ -616,7 +619,7 @@ struct App {
     pause_pending: bool,
     /// In touch mode, the terminal has the mouse, so that the next tap
     /// opens its keyboard (spec 7.5).
-    mouse_released: bool,
+    mouse_lent: bool,
     /// When the last tap came, on anything: the tap after two taps that
     /// came at once is no second tap (spec 7.5).
     tapped: Option<Instant>,
@@ -732,7 +735,7 @@ impl App {
             reshaped: None,
             bar_changed: Instant::now().checked_sub(PAUSE),
             pause_pending: false,
-            mouse_released: false,
+            mouse_lent: false,
             tapped: None,
             rows: Vec::new(),
             notice_until: None,
@@ -913,7 +916,7 @@ impl App {
         // The keyboard shows: Termux resizes the terminal for it, and the
         // keys come.
         let keyboard = matches!(event, Event::Key(_) | Event::Paste(_) | Event::Resize(..));
-        if self.mouse_released && keyboard {
+        if self.mouse_lent && keyboard {
             self.take_mouse();
         }
         if let Event::Resize(..) = event {
@@ -1114,16 +1117,14 @@ impl App {
     /// shows: Termux opens it on a tap only while no program takes the
     /// mouse, and no sequence opens it (spec 7.5).
     fn lend_mouse(&mut self) {
-        self.mouse_released = true;
+        self.mouse_lent = true;
         self.notify(KEYBOARD.into());
     }
 
     /// Takes the mouse back.
     fn take_mouse(&mut self) {
-        self.mouse_released = false;
-        if self.view.notice.as_deref() == Some(KEYBOARD) {
-            (self.view.notice, self.notice_until) = (None, None);
-        }
+        self.mouse_lent = false;
+        self.end_notice(KEYBOARD);
     }
 
     /// A tap on `hit`, at `now`. While a question shows, a tap anywhere but
@@ -1185,14 +1186,14 @@ impl App {
                     return self.handle_at(&press(KeyCode::Enter), now, size);
                 }
                 self.view.selected = Some(i);
-                self.end_moved_notice();
+                self.end_notice(MOVED);
                 // After two taps that came at once, on any block, the next
                 // tap is no second tap either.
                 self.last_tap = (!burst).then_some((i, now));
             }
             view::Hit::Sidebar(i) => {
                 self.view.select(i, size);
-                self.end_moved_notice();
+                self.end_notice(MOVED);
             }
             view::Hit::Nothing => {}
         }
@@ -1212,10 +1213,9 @@ impl App {
         }
     }
 
-    /// Ends `screen moved: tap again` once a tap selects a block: the
-    /// footer shows that block again.
-    fn end_moved_notice(&mut self) {
-        if self.view.notice.as_deref() == Some(MOVED) {
+    /// Ends the notification `text`, if no other one took its place.
+    fn end_notice(&mut self, text: &str) {
+        if self.view.notice.as_deref() == Some(text) {
             (self.view.notice, self.notice_until) = (None, None);
         }
     }
@@ -1825,7 +1825,7 @@ impl App {
         if std::mem::take(&mut self.reapply) && self.apply(size).1 {
             self.notify("keys off for 1 s: the selection moved".into());
         }
-        if self.mouse_released && self.view.input_block().is_none() {
+        if self.mouse_lent && self.view.input_block().is_none() {
             self.take_mouse();
         }
         // The line editor hides its line while the echo is off, which can
@@ -1986,12 +1986,10 @@ fn event_loop(
         app.drawn(size);
         execute!(terminal.backend_mut(), EndSynchronizedUpdate)?;
         app.shown(Instant::now());
-        let lent = app.mouse_released;
-        if mouse != (app.view.touch && !lent) {
-            mouse = !mouse;
-            let reports = if mouse { MOUSE_ON } else { MOUSE_OFF };
-            terminal.backend_mut().write_all(reports)?;
-            terminal.backend_mut().flush()?;
+        let wanted = app.view.touch && !app.mouse_lent;
+        if mouse != wanted {
+            mouse = wanted;
+            mouse_reports(terminal.backend_mut(), mouse)?;
         }
         if std::mem::take(&mut app.bell) {
             terminal.backend_mut().write_all(b"\x07")?;
@@ -4942,33 +4940,33 @@ seq 100
         let tmp = tempfile::tempdir().unwrap();
         let mut app = touch_app("```bash\nread\n```\n\n```bash\ntrue\n```\n", tmp.path());
         tap_at(&mut app, 0, 22);
-        assert!(running(&app) && !app.mouse_released);
+        assert!(running(&app) && !app.mouse_lent);
         // Input: the next tap goes to the terminal, which opens its keyboard.
         tap_at(&mut app, 25, 22);
-        assert!(app.mouse_released);
+        assert!(app.mouse_lent);
         assert_eq!(app.view.notice.as_deref(), Some(KEYBOARD));
         // The keyboard shows, and the terminal gets smaller.
         app.handle(&Event::Resize(80, 14), SIZE);
-        assert!(!app.mouse_released && app.view.notice.is_none());
+        assert!(!app.mouse_lent && app.view.notice.is_none());
         // Type lends it too, and a key takes it back: the keyboard is up.
         app.reshaped = Instant::now().checked_sub(PAUSE);
         tap_at(&mut app, 79, 22);
-        assert!(app.mouse_released && app.view.line.is_some());
+        assert!(app.mouse_lent && app.view.line.is_some());
         key(&mut app, KeyCode::Char('a'));
-        assert!(!app.mouse_released);
+        assert!(!app.mouse_lent);
         // The mouse comes back when the keys no longer go to the program.
         // Cancel, then Type again.
         tap_at(&mut app, 79, 22);
         tap_at(&mut app, 79, 22);
-        assert!(app.mouse_released);
+        assert!(app.mouse_lent);
         app.handle(&ctrl('o'), SIZE);
         app.refresh(SIZE);
-        assert!(!app.mouse_released);
+        assert!(!app.mouse_lent);
         // Output on a block that does not run sends no key to a program.
         app.ran[&0].run.as_ref().unwrap().write(b"\n");
         read_until(&mut app, SIZE, |app| !running(app));
         app.paused_until = None;
         tap_at(&mut app, 45, 22);
-        assert!(matches!(app.view.mode, view::Mode::Full(_)) && !app.mouse_released);
+        assert!(matches!(app.view.mode, view::Mode::Full(_)) && !app.mouse_lent);
     }
 }
