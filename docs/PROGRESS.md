@@ -678,9 +678,11 @@ Kamal ran the release on 2026-12-01, from `~/dev/claude/runbooks/2026-12-01-step
 On 2026-12-01, Kamal asked to install stepbook on kamai, and to give its master session a skill for runbooks. The master writes a runbook, Kamal runs it as `kamal`, and the master reads the log to react. stepbook makes the log 0600, and the homes on kamai are 0700, so the master could not read it. Kamal chose an option of stepbook over a launcher that would make the log first. The plan, on the branch `log-group`:
 
 1. `feat`: `--shared-log` gives the log mode 0640, new or not (spec 12.1).
-2. The release of 0.3.1.
-3. In anai: a role installs stepbook 0.3.1, a directory with a group of `master` and `kamal` holds the runbooks, and the master gets a skill for them.
+2. The release of 0.4.0: a new option is a new feature, so the minor version goes up.
+3. In anai: a role installs stepbook 0.4.0, a directory with a group of `master` and `kamal` holds the runbooks, and the master gets a skill for them.
 4. Kamal runs `make check` and `make deploy`.
+
+Step 1 is done (3b3b769, 3d0be5c). The review loop converged in one round, with a code reviewer and a security reviewer: 8 nits, and no blocker or should-fix. Deferred: the error of a log that does not open still advises `--no-log`, which `--shared-log` refuses; the usage line `[--log PATH | --no-log] [--shared-log]` suggests that `--no-log` and `--shared-log` go together; with `--log` into a directory that a group can write, a file of the user renamed to the log gets 0640. `cargo mutants` on the diff: 5 mutants, 2 caught, 3 unviable. The log of the loop is `~/.cache/stepbook-review/log-group-review-loop-log.md`.
 
 ## Next
 
