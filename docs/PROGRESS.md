@@ -684,11 +684,15 @@ On 2026-12-01, Kamal asked to install stepbook on kamai, and to give its master 
 
 Step 1 is done (3b3b769, 3d0be5c). The review loop converged in one round, with a code reviewer and a security reviewer: 8 nits, and no blocker or should-fix. Deferred: the error of a log that does not open still advises `--no-log`, which `--shared-log` refuses; the usage line `[--log PATH | --no-log] [--shared-log]` suggests that `--no-log` and `--shared-log` go together; with `--log` into a directory that a group can write, a file of the user renamed to the log gets 0640. `cargo mutants` on the diff: 5 mutants, 2 caught, 3 unviable. The log of the loop is `~/.cache/stepbook-review/log-group-review-loop-log.md`.
 
+## Release 0.4.0
+
+0.4.0 carries `--shared-log`, for the runbooks of the master session on kamai. The order is that of 0.3.0, with its runbook as a model, and the `publish` block runs only after `push-branch` ends.
+
 ## Next
 
 v1 is done. What comes next is Kamal's choice: the ideas of spec 17, the follow-ups of milestone 5 (two of them are choices for Kamal), and the open points below.
 
-1. After 2026-12-02, `mise use -g github:KamalF/stepbook@latest`, if Kamal wants mise to follow new releases: the release of 0.3.0 pins 0.3.0 in his global config.
+1. After 2026-12-02, `mise use -g github:KamalF/stepbook@latest`, if Kamal wants mise to follow new releases: the release of 0.4.0 pins 0.4.0 in his global config.
 2. The removal of the upmd left outside the mise config, if Kamal wants it: `cargo uninstall upmd`, `mise uninstall github:rezigned/upmd`.
 
 ## Open points
