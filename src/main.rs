@@ -620,9 +620,9 @@ struct App {
     /// In touch mode, the terminal has the mouse, so that the next tap
     /// opens its keyboard (spec 7.5).
     mouse_lent: bool,
-    /// The size of the screen: that of the last resize, or that of the
+    /// The size of the terminal: that of the last resize, or that of the
     /// first event before one.
-    screen: Option<Size>,
+    terminal_size: Option<Size>,
     /// In touch mode, the keyboard of the phone is up, as a key that came
     /// while the mouse was lent, or the last resize, shows. Unknown counts
     /// as down (spec 7.5).
@@ -743,7 +743,7 @@ impl App {
             bar_changed: Instant::now().checked_sub(PAUSE),
             pause_pending: false,
             mouse_lent: false,
-            screen: None,
+            terminal_size: None,
             keyboard_up: false,
             tapped: None,
             rows: Vec::new(),
@@ -922,9 +922,9 @@ impl App {
     /// that the loop takes the event: a frame can hold the loop, as when a
     /// slow link fills the terminal (spec 7.5).
     fn handle_at(&mut self, event: &Event, at: Instant, size: Size) -> Option<Exit> {
-        let before = *self.screen.get_or_insert(size);
+        let before = *self.terminal_size.get_or_insert(size);
         if let Event::Resize(columns, rows) = *event {
-            self.screen = Some(Size::new(columns, rows));
+            self.terminal_size = Some(Size::new(columns, rows));
             // Termux keeps the width as its keyboard shows or hides. A turn
             // of the phone changes it, and the keyboard is then unknown.
             if columns != before.width {
