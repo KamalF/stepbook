@@ -70,13 +70,15 @@ reloads the file, and the blocks that ran keep their output.
 ## Usage
 
 ```text
-stepbook [--touch] [--log PATH | --no-log] FILE
+stepbook [--touch] [--log PATH | --no-log] [--shared-log] FILE
 ```
 
 stepbook opens the runbook `FILE`, a Markdown file of at most 1 MB. By
 default, it writes the log to `FILE` with its extension replaced by `.log`.
-`--log PATH` writes it to `PATH`, and `--no-log` writes no log. `--touch`
-turns on [touch mode](#touch-mode), for a phone.
+`--log PATH` writes it to `PATH`, and `--no-log` writes no log.
+`--shared-log` lets the group of the log read it, such as an agent that wrote
+the runbook and follows its runs. `--touch` turns on
+[touch mode](#touch-mode), for a phone.
 
 A block is a fenced code block whose language is `bash` or `sh`. Both run with
 bash. A name, in the syntax of upmd, labels the block in the sidebar and in

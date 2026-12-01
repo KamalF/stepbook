@@ -673,6 +673,15 @@ Kamal ran the release on 2026-12-01, from `~/dev/claude/runbooks/2026-12-01-step
 - CI passed on `main` (c36835a), then the tag `v0.3.0` started the release workflow: both musl builds took about 3 minutes. The release is immutable, and its notes come from `CHANGELOG.md`.
 - Both archives pass the attestation check. `mise use -g github:KamalF/stepbook@0.3.0` installed a static, stripped binary that prints `stepbook 0.3.0`, and pins 0.3.0 in Kamal's global mise config.
 
+## Shared log
+
+On 2026-12-01, Kamal asked to install stepbook on kamai, and to give its master session a skill for runbooks. The master writes a runbook, Kamal runs it as `kamal`, and the master reads the log to react. stepbook makes the log 0600, and the homes on kamai are 0700, so the master could not read it. Kamal chose an option of stepbook over a launcher that would make the log first. The plan, on the branch `log-group`:
+
+1. `feat`: `--shared-log` gives the log mode 0640, new or not (spec 12.1).
+2. The release of 0.3.1.
+3. In anai: a role installs stepbook 0.3.1, a directory with a group of `master` and `kamal` holds the runbooks, and the master gets a skill for them.
+4. Kamal runs `make check` and `make deploy`.
+
 ## Next
 
 v1 is done. What comes next is Kamal's choice: the ideas of spec 17, the follow-ups of milestone 5 (two of them are choices for Kamal), and the open points below.

@@ -2,6 +2,12 @@
 
 <!-- One line per item: the release notes on GitHub keep each line break. -->
 
+## Unreleased
+
+### Added
+
+- `--shared-log` gives the log mode 0640, not 0600, so that the group of the log can read it: for example, an agent that wrote the runbook and follows the runs.
+
 ## 0.3.0 - 2026-12-01
 
 ### Added

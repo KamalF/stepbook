@@ -36,12 +36,12 @@ use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::process::Signal;
 use signal_hook::consts::{SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 
-const USAGE: &str = "Usage: stepbook [--touch] [--log PATH | --no-log] FILE";
+const USAGE: &str = "Usage: stepbook [--touch] [--log PATH | --no-log] [--shared-log] FILE";
 
 const HELP: &str = "\
 stepbook shows a Markdown runbook and runs its bash blocks one at a time.
 
-Usage: stepbook [--touch] [--log PATH | --no-log] FILE
+Usage: stepbook [--touch] [--log PATH | --no-log] [--shared-log] FILE
 
 Arguments:
   FILE           The Markdown runbook.
@@ -51,6 +51,7 @@ Options:
                  run it. stepbook takes the mouse.
   --log PATH     Write the log to PATH. The default is FILE with the extension .log.
   --no-log       Write no log.
+  --shared-log   Let the group of the log read it: mode 0640, not 0600.
   -h, --help     Print this help.
   -V, --version  Print the version.";
 
@@ -67,12 +68,15 @@ struct Args {
     log: Option<PathBuf>,
     /// Touch mode (spec 7.5).
     touch: bool,
+    /// The group of the log reads it (spec 12.1).
+    shared_log: bool,
 }
 
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut file = None;
     let mut log = None;
     let mut no_log = false;
+    let mut shared_log = false;
     let mut touch = false;
     let mut args = args.into_iter();
     let mut options_end = false;
@@ -90,6 +94,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, Strin
             "-V" | "--version" => return Ok(Command::Version),
             "--" => options_end = true,
             "--no-log" => no_log = true,
+            "--shared-log" => shared_log = true,
             "--touch" => touch = true,
             "--log" => match args.next() {
                 Some(path) if !path.is_empty() => {
@@ -109,13 +114,21 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, Strin
     let Some(file) = file else {
         return Err("the FILE argument is missing".into());
     };
+    if no_log && shared_log {
+        return Err("use --no-log or --shared-log, not both".into());
+    }
     let log = match (log, no_log) {
         (Some(_), true) => return Err("use --log or --no-log, not both".into()),
         (Some(path), false) => Some(path),
         (None, true) => None,
         (None, false) => Some(file.with_extension("log")),
     };
-    Ok(Command::Open(Args { file, log, touch }))
+    Ok(Command::Open(Args {
+        file,
+        log,
+        touch,
+        shared_log,
+    }))
 }
 
 fn set_once(old: Option<PathBuf>, new: PathBuf) -> Result<PathBuf, String> {
@@ -206,7 +219,7 @@ fn open(args: &Args) -> Result<Exit, String> {
     // The log opens before the workspace exists: a startup error leaves
     // nothing to clean up.
     let log = match &log_path {
-        Some(path) => Some(log::open(path).map_err(|e| {
+        Some(path) => Some(log::open(path, args.shared_log).map_err(|e| {
             let reason = io_message(&e);
             let path = path.display();
             format!("give another --log PATH, or --no-log: cannot open the log {path}: {reason}")
@@ -2405,6 +2418,7 @@ mod tests {
             file: file.into(),
             log: log.map(PathBuf::from),
             touch: false,
+            shared_log: false,
         }))
     }
 
@@ -2422,6 +2436,10 @@ mod tests {
         );
         assert_eq!(parse(&["r.md", "--log=x.txt"]), open("r.md", Some("x.txt")));
         assert_eq!(parse(&["--no-log", "r.md"]), open("r.md", None));
+        let Ok(Command::Open(args)) = parse(&["--shared-log", "r.md"]) else {
+            panic!("not parsed");
+        };
+        assert!(args.shared_log && args.log == Some("r.log".into()));
     }
 
     #[test]
@@ -2486,6 +2504,10 @@ mod tests {
             (
                 &["--log", "x", "--no-log", "a.md"],
                 "use --log or --no-log, not both",
+            ),
+            (
+                &["--no-log", "--shared-log", "a.md"],
+                "use --no-log or --shared-log, not both",
             ),
         ];
         for (args, error) in cases {
@@ -2581,7 +2603,7 @@ mod tests {
     }
 
     fn with_log(app: &mut App, path: &Path) -> std::thread::JoinHandle<()> {
-        let (log, thread) = log::spawn(log::open(path).unwrap(), |e| panic!("{e}"));
+        let (log, thread) = log::spawn(log::open(path, false).unwrap(), |e| panic!("{e}"));
         app.log = Some(log);
         thread
     }
