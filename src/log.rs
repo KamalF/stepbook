@@ -49,8 +49,8 @@ pub enum Message {
 
 /// Opens the log at `path` to append to it, and creates it with mode 0600.
 /// If `shared`, the log gets mode 0640, new or not (spec 12.1). The log
-/// must be a regular file of the user, not a link: a
-/// runbook from someone else can come with a `run.log` that links to
+/// must be a regular file of the user, not a link: a runbook from someone
+/// else can come with a `run.log` that links to
 /// `~/.ssh/authorized_keys`, and another user can make the log first in
 /// a directory that all can write. A FIFO fails at once, with no reader
 /// too.
@@ -773,7 +773,6 @@ b3
 
     #[test]
     fn the_log_is_a_file_of_mode_0600_that_runs_append_to() {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("run.log");
         std::fs::write(&path, "old\n").unwrap();
@@ -798,7 +797,6 @@ b3
 
     #[test]
     fn a_shared_log_has_mode_0640_new_or_not() {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
         let new = tmp.path().join("new.log");
@@ -832,6 +830,11 @@ b3
         std::fs::hard_link(&other, &hard).unwrap();
         assert_eq!(error(&hard), "it has other links");
         assert_eq!(std::fs::read_to_string(&other).unwrap(), "alias\n");
+        // A shared log never changes the mode of the target.
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(open(&hard, true).is_err());
+        let mode = std::fs::metadata(&other).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
         // A FIFO fails at once, with no reader.
         let fifo = tmp.path().join("fifo.log");
         let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;

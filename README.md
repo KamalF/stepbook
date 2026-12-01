@@ -76,8 +76,8 @@ stepbook [--touch] [--log PATH | --no-log] [--shared-log] FILE
 stepbook opens the runbook `FILE`, a Markdown file of at most 1 MB. By
 default, it writes the log to `FILE` with its extension replaced by `.log`.
 `--log PATH` writes it to `PATH`, and `--no-log` writes no log.
-`--shared-log` lets the group of the log read it, such as an agent that wrote
-the runbook and follows its runs. `--touch` turns on
+`--shared-log` lets the users of the group of the log read it, such as an
+agent that wrote the runbook and follows its runs. `--touch` turns on
 [touch mode](#touch-mode), for a phone.
 
 A block is a fenced code block whose language is `bash` or `sh`. Both run with
@@ -187,9 +187,9 @@ app.log  db.log
 - The lines of two runs never mix. If a run ends while another one writes to
   the log, the run that ends writes its whole section at once. The section of
   the other run then goes on after a `=== CONTINUE <name>` line.
-- stepbook creates the log with mode 0600. If the log is a link, or a file of
-  another user, stepbook does not start. A runbook from someone else could
-  come with a log that links to your `~/.bashrc`.
+- stepbook creates the log with mode 0600, or 0640 with `--shared-log`. If the
+  log is a link, or a file of another user, stepbook does not start. A runbook
+  from someone else could come with a log that links to your `~/.bashrc`.
 
 A script, or a coding agent, can wait for a block with its `END` line. This
 script prints each `END` line that the log gets after the script starts. It
