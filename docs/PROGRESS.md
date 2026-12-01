@@ -634,13 +634,15 @@ The log of the loop is `~/.cache/stepbook-review/touch-review-loop-log.md`.
 
 Kamal ran the first checks on 2026-11-30, from `~/dev/claude/runbooks/2026-11-30-stepbook-touch-check.md`: the double tap ran `hello`, `password` sent 15 characters under the mask, and `name` sent its line. Check 3 failed: Termux opened no keyboard on a tap while stepbook took the mouse. Kamal chose that a tap on `Input`, `Type`, or `Output` on a running block gives the mouse to the terminal until the keyboard shows (branch `touch-keyboard`). In tmux, the mouse reports went off after `Input`, and came back with the first key.
 
+On 2026-12-01, Kamal ran all the checks again with the build of `touch-keyboard`, and each one passed. The log shows that the double tap ran `hello`, `password` sent 8 characters under the mask, and `name` sent its line.
+
 ### Kamal's manual checklist of touch mode
 
 On the phone, in Termux, over SSH, with `stepbook --touch <runbook>`:
 
 1. A tap selects a block, a double tap runs it, and a swipe scrolls the view.
 2. The buttons are easy to hit at the font size of Termux.
-3. How does the keyboard show while stepbook takes the mouse? Termux may show it on a tap only without mouse reporting: if so, the drawer of Termux (a swipe from the left edge) has a button for it.
+3. After a tap on `Input` or `Type`, the footer says `tap the screen to show the keyboard`, and the next tap opens the keyboard of the phone.
 4. `Input`, `Type`, a line typed with the keyboard of the phone, then `Send`, at a `read -p` prompt and at a password prompt.
 5. Does a long press still select text in Termux while stepbook takes the mouse?
 6. After `Quit` and `Yes`, a tap in the shell no longer sends mouse sequences, and the prompt shows no stray `0;2;7m`: stepbook quits on the press of a tap, and the release could reach the shell.
