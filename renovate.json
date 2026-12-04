@@ -1,0 +1,10 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "packageRules": [
+    {
+      "description": "dist writes release.yml from dist-workspace.toml, and the dist plan step of CI fails on a hand edit",
+      "matchFileNames": [".github/workflows/release.yml"],
+      "enabled": false
+    }
+  ]
+}
