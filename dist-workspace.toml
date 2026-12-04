@@ -3,7 +3,7 @@ members = ["cargo:."]
 
 [dist]
 # The version of dist in mise.toml
-cargo-dist-version = "0.33.1"
+cargo-dist-version = "0.34.0"
 ci = "github"
 # No installers: mise installs stepbook from the archives (spec 14.4)
 installers = []
